@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>⏰ Hourly Team Check-in</title>
+  <link rel="stylesheet" href="reminder.css">
+</head>
+<body>
+  <div class="reminder-container">
+    <!-- Header -->
+    <header class="reminder-header">
+      <div class="header-main">
+        <div class="alarm-icon-pulse">⏰</div>
+        <div>
+          <h2>Hourly Team Check-in</h2>
+          <p id="currentTimeDisplay">Project-wise Task Status Update</p>
+        </div>
+      </div>
+      <div class="header-tools">
+        <span id="authBadge" class="auth-pill hidden">🔐 Sign in via Manage tab to save to DB</span>
+        <button id="btnReplayAudio" class="tool-btn" title="Replay Chime Sound">🔊 Sound</button>
+        <button id="btnFinishCheckin" class="tool-btn primary" title="Finish Check-in">✅ Finish</button>
+      </div>
+    </header>
+
+    <!-- Progress Tracker -->
+    <div class="progress-bar-container">
+      <div class="progress-info">
+        <span id="stepCounterText">Member 1 of 1</span>
+        <span id="completedCounterText">0 updated</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <!-- Member Navigation Chips -->
+    <div id="memberNavChips" class="member-chips-bar"></div>
+
+    <!-- Main Content -->
+    <div id="mainContent" class="view-pane">
+      <!-- Member Header + 2-Way Mode Switcher -->
+      <div class="member-bar card">
+        <div class="member-profile-compact">
+          <div class="member-avatar" id="currentMemberAvatar">-</div>
+          <div class="member-details">
+            <h3 id="currentMemberName">Loading...</h3>
+            <div class="member-sub">
+              <span class="role-badge" id="currentMemberRole">Member</span>
+              <span class="email-text" id="currentMemberEmail"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode-switcher">
+          <button type="button" id="btnModeBoard" class="mode-btn active">📋 Drag &amp; Drop</button>
+          <button type="button" id="btnModeAi" class="mode-btn">🤖 AI Agent</button>
+        </div>
+
+        <div class="member-nav-arrows">
+          <button type="button" id="btnPrevPerson" class="tool-btn">⬅️ Prev</button>
+          <button type="button" id="btnNextPerson" class="tool-btn">Next ➡️</button>
+        </div>
+      </div>
+
+      <!-- WAY 1: DRAG & DROP BOARD (User's Projects & Non-Completed Tasks) -->
+      <div id="boardModePane" class="mode-pane active">
+        <div id="projectBoardsContainer" class="project-boards-container"></div>
+      </div>
+
+      <!-- WAY 2: AI AGENT STATUS UPDATER -->
+      <div id="aiModePane" class="mode-pane hidden">
+        <div class="card ai-agent-card">
+          <div class="ai-agent-header">
+            <h4>🤖 AI Task Status Agent for <span id="aiMemberName">Member</span></h4>
+            <p>Describe what this member worked on, completed, put on hold, or moved to review. AI will match their active tasks and update statuses automatically.</p>
+          </div>
+
+          <div id="aiActiveTasksPreview" class="ai-tasks-preview"></div>
+
+          <form id="aiStatusForm" class="ai-status-form">
+            <textarea id="aiAnswerInput" class="form-textarea" rows="3" placeholder="e.g. Completed the webhook task, moved dashboard UI to review, and put login API on hold waiting for credentials..." required></textarea>
+            <div class="ai-form-actions">
+              <button type="submit" id="btnAiUpdate" class="btn-primary">✨ Understand &amp; Update Task Status</button>
+            </div>
+          </form>
+
+          <div id="aiUpdateResult" class="ai-result hidden"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SUMMARY & COMPLETION OVERLAY -->
+    <div id="completionOverlay" class="completion-overlay hidden">
+      <div class="completion-card">
+        <div class="celebrate-icon">🎉</div>
+        <h3>Check-in Complete!</h3>
+        <p id="completionSummaryText">Task statuses and hourly updates have been saved.</p>
+        <div id="loggedSummaryList" class="summary-list"></div>
+        <div class="completion-buttons">
+          <button id="btnCloseWindow" class="btn-primary">Close Window</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="reminderToast" class="reminder-toast hidden"></div>
+
+    <!-- Audio Element for fallback playback -->
+    <audio id="chimeAudio" src="chime.wav" preload="auto"></audio>
+  </div>
+
+  <script src="reminder.js"></script>
+</body>
+</html>

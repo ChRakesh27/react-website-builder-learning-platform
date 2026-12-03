@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TeamPulse AI - Side Panel</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="side-panel">
+  <div class="app-container">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">TeamPulse AI</h1>
+          <div class="brand-sub">Team Updates & Smart Reports</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="alarmStatusBadge" class="status-badge" title="Hourly Check-in Status">
+          <span class="status-dot"></span>
+          <span id="alarmCountdown">1 hr cycle</span>
+        </div>
+        <button id="btnQuickTest" class="icon-button" title="Test 1-Hour Reminder Now">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Workspace Sync Bar -->
+    <div class="workspace-bar">
+      <div class="workspace-info">
+        <span class="db-dot" id="dbDot"></span>
+        <span id="workspaceStats">Connecting to Supabase...</span>
+      </div>
+      <button id="btnSyncDb" class="btn-sync" title="Sync live members, projects, and tasks from Supabase">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+        <span>Sync DB</span>
+      </button>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="tab-chat">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+        <span>AI Reports</span>
+      </button>
+      <button class="nav-tab" data-tab="tab-log">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <span>Log Update</span>
+      </button>
+      <button class="nav-tab" data-tab="tab-history">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        <span>Updates (<span id="historyCount">0</span>)</span>
+      </button>
+      <button class="nav-tab" data-tab="tab-manage">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+        <span>Manage</span>
+      </button>
+      <button class="nav-tab" data-tab="tab-settings">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
+
+    <!-- TAB 1: AI Chat & Reports -->
+    <div id="tab-chat" class="tab-pane active">
+      <div class="filter-strip">
+        <div class="chips-bar-row">
+          <div class="chips-scroll">
+            <button class="chip" data-query="Generate weekly team report">📊 Weekly Report</button>
+            <button class="chip" data-query="What is today's progress report?">📅 Today's Progress</button>
+            <button class="chip" data-query="Show all blockers and delayed tasks">⚠️ Show Blockers</button>
+            <button class="chip" data-query="Summary of work completed by project">🚀 Completed by Project</button>
+            <button class="chip" data-query="Individual team member contributions">👥 Team Breakdown</button>
+          </div>
+          <button id="btnClearChat" class="btn-clear-chat" title="Clear Chat History">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+            <span>Clear</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="chatMessages" class="chat-container">
+        <div class="chat-message assistant">
+          <div class="avatar-bot">AI</div>
+          <div class="bubble">
+            <div class="bubble-header">
+              <strong>TeamPulse Agent</strong>
+              <span class="bubble-time">Just now</span>
+            </div>
+            <p>Hello! I am your AI Team Reporting Agent. I track your team's hourly updates and generate reports based on what you need.</p>
+            <p class="bubble-tip">💡 You can ask me:</p>
+            <ul class="bubble-list">
+              <li><em>"Generate weekly report for all projects"</em></li>
+              <li><em>"Report for project Website Builder from Monday to today"</em></li>
+              <li><em>"What are the updates from Sarah this week?"</em></li>
+              <li><em>"List all current blockers and who is handling them"</em></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-input-area">
+        <form id="chatForm" class="chat-input-wrapper">
+          <textarea id="chatInput" placeholder="Ask for a report (e.g. 'Weekly report for Website Builder', 'Today's blockers')..." rows="1"></textarea>
+          <button type="button" id="btnVoiceChat" class="btn-mic" title="Voice Input (Speech-to-Text)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+          </button>
+          <button type="submit" id="btnSendChat" class="btn-send" title="Send Question">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- TAB 2: Log Update -->
+    <div id="tab-log" class="tab-pane">
+      <div class="pane-scroll">
+        <div class="card reminder-prompt-card">
+          <div class="card-icon-badge">⏰</div>
+          <div class="card-content">
+            <h3>Hourly Team Check-in</h3>
+            <p>What did your team accomplish in the past hour? Log updates person-by-person or quickly below.</p>
+            <button type="button" id="btnLaunchStandup" class="btn-primary" style="margin-top: 8px; width: fit-content; padding: 6px 14px; font-size: 12px;">
+              <span>👥 Start Person-by-Person Check-in</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card nl-parser-card">
+          <div class="card-header-clean">
+            <span class="sparkle-icon">✨</span>
+            <h4>Quick Natural Language Log</h4>
+          </div>
+          <p class="card-subtext">Type or paste raw team updates. AI will auto-extract member, project, and status!</p>
+          <textarea id="nlInput" class="form-textarea" rows="3" placeholder="e.g. John finished the login API for Website Builder. Priya is debugging payment gateway, blocked on Supabase permissions."></textarea>
+          <button id="btnParseNl" type="button" class="btn-secondary btn-sm">
+            <span>✨ Parse & Auto-Log</span>
+          </button>
+        </div>
+
+        <div class="divider-text"><span>OR FILL DIRECTLY</span></div>
+
+        <form id="logUpdateForm" class="log-form card">
+          <div class="form-group">
+            <label for="logMember">Team Member / Employee Name *</label>
+            <input type="text" id="logMember" class="form-input" placeholder="e.g. Sarah, Alex, Dev Team" required>
+          </div>
+
+          <div class="form-group">
+            <label for="logProject">Project Name *</label>
+            <div class="input-with-datalist">
+              <input type="text" id="logProject" list="projectSuggestions" class="form-input" placeholder="e.g. Website Builder, PMS Platform" required>
+              <datalist id="projectSuggestions"></datalist>
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group flex-1">
+              <label for="logStatus">Status</label>
+              <select id="logStatus" class="form-select">
+                <option value="Completed">✅ Completed</option>
+                <option value="In Progress" selected>🔄 In Progress</option>
+                <option value="Review">👀 In Review</option>
+                <option value="Blocked">⚠️ Blocked</option>
+              </select>
+            </div>
+
+            <div class="form-group flex-1">
+              <label for="logDate">Date & Time</label>
+              <input type="datetime-local" id="logDate" class="form-input">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="logTasks">Tasks / Work Updates *</label>
+            <textarea id="logTasks" class="form-textarea" rows="2" placeholder="What tasks were worked on or completed this hour?" required></textarea>
+          </div>
+
+          <div class="form-group">
+            <label for="logBlockers">Blockers / Challenges (if any)</label>
+            <input type="text" id="logBlockers" class="form-input" placeholder="e.g. Waiting on API credentials, merge conflicts...">
+          </div>
+
+          <button type="submit" class="btn-primary">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+            <span>Save Team Update</span>
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- TAB 3: History & Data -->
+    <div id="tab-history" class="tab-pane">
+      <div class="history-controls">
+        <input type="text" id="searchHistory" class="search-input" placeholder="Search by member, task, project...">
+        <div class="history-meta">
+          <span id="historyFilteredCount">0 records</span>
+          <button id="btnExportCSV" class="btn-text-action" title="Export as CSV">📥 CSV</button>
+        </div>
+      </div>
+
+      <div id="historyList" class="history-list"></div>
+    </div>
+
+    <!-- TAB 4: Manage Workspace CRUD (Employees, Projects, Tasks, Subtasks) -->
+    <div id="tab-manage" class="tab-pane">
+      <div class="manage-auth-bar" id="manageAuthBar">
+        <div id="authSignedOutView" class="auth-signed-out">
+          <span class="auth-hint">🔐 Sign in to create, edit, or delete records:</span>
+          <form id="authLoginForm" class="auth-inline-form">
+            <input type="email" id="authEmail" class="form-input" placeholder="Email" required>
+            <input type="password" id="authPassword" class="form-input" placeholder="Password" required>
+            <button type="submit" id="btnSignIn" class="btn-primary btn-sm">Sign In</button>
+          </form>
+        </div>
+        <div id="authSignedInView" class="auth-signed-in hidden">
+          <span id="authUserEmail" class="auth-user-label">Signed in</span>
+          <button type="button" id="btnSignOut" class="btn-secondary btn-sm">Sign Out</button>
+        </div>
+      </div>
+
+      <div class="manage-subtabs">
+        <button type="button" class="manage-subtab active" data-entity="employees">👥 Employees</button>
+        <button type="button" class="manage-subtab" data-entity="projects">📁 Projects</button>
+        <button type="button" class="manage-subtab" data-entity="tasks">✅ Tasks</button>
+        <button type="button" class="manage-subtab" data-entity="subtasks">🔹 Subtasks</button>
+      </div>
+
+      <div class="pane-scroll">
+        <form id="manageEntityForm" class="card manage-form">
+          <div class="manage-form-header">
+            <h4 id="manageFormTitle">➕ Add Employee</h4>
+            <button type="button" id="btnManageCancelEdit" class="btn-secondary btn-sm hidden">Cancel Edit</button>
+          </div>
+          <div id="manageFormFields"></div>
+          <button type="submit" id="btnManageSubmit" class="btn-primary btn-sm" style="margin-top: 4px;">Create</button>
+        </form>
+
+        <div class="manage-list-header">
+          <input type="text" id="manageSearchInput" class="search-input" placeholder="Filter records...">
+          <select id="manageProjectFilter" class="filter-select manage-project-filter hidden">
+            <option value="all">All Projects</option>
+          </select>
+        </div>
+        <div id="manageEntityList" class="manage-list"></div>
+      </div>
+    </div>
+
+    <!-- TAB 5: Settings -->
+    <div id="tab-settings" class="tab-pane">
+      <div class="pane-scroll">
+        <div class="settings-section card">
+          <h4 class="settings-title">⏰ Hourly Reminder Settings</h4>
+          <p class="settings-desc">How often should TeamPulse ask you for team updates?</p>
+
+          <div class="form-group">
+            <label for="settingInterval">Reminder Frequency</label>
+            <select id="settingInterval" class="form-select">
+              <option value="0">🔕 Off (Reminders Disabled)</option>
+              <option value="1">⏱️ Every 1 Minute (Test Mode)</option>
+              <option value="15">⏱️ Every 15 Minutes</option>
+              <option value="30">⏱️ Every 30 Minutes</option>
+              <option value="60" selected>⏱️ Every 1 Hour (Recommended)</option>
+              <option value="120">⏱️ Every 2 Hours</option>
+              <option value="240">⏱️ Every 4 Hours</option>
+            </select>
+          </div>
+
+          <div class="toggle-group">
+            <div>
+              <div class="toggle-label">Desktop Notifications</div>
+              <div class="toggle-desc">Show Chrome desktop alert when updates are due</div>
+            </div>
+            <input type="checkbox" id="toggleNotifications" checked class="toggle-switch">
+          </div>
+
+          <div class="btn-row" style="margin-top: 8px; flex-wrap: wrap;">
+            <button id="btnSaveAlarmSettings" class="btn-secondary btn-sm">
+              Save Reminder Interval
+            </button>
+            <button type="button" id="btnTurnOffReminder" class="btn-danger btn-sm">
+              🔕 Turn Off
+            </button>
+            <button type="button" id="btnTestSound" class="btn-secondary btn-sm">
+              🔊 Test Chime Sound
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-section card">
+          <h4 class="settings-title">🤖 AI Agent Engine</h4>
+          <p class="settings-desc">Choose how reports and queries are generated.</p>
+
+          <div class="form-group">
+            <label for="settingAiProvider">AI Provider</label>
+            <select id="settingAiProvider" class="form-select">
+              <option value="local" selected>⚡ Built-in Smart Engine (Fast, Offline & Free)</option>
+              <option value="openrouter">🌐 OpenRouter AI (Ling / Claude / GPT)</option>
+              <option value="openai">🧠 OpenAI (GPT-4o / GPT-4o-mini)</option>
+              <option value="gemini">✨ Google Gemini API</option>
+            </select>
+          </div>
+
+          <div id="apiKeyGroup" class="form-group hidden">
+            <label for="settingApiKey">API Key</label>
+            <input type="password" id="settingApiKey" class="form-input" placeholder="Paste your API key here">
+          </div>
+
+          <button id="btnSaveAiSettings" class="btn-secondary btn-sm">Save AI Settings</button>
+        </div>
+
+        <div class="settings-section card">
+          <h4 class="settings-title">🗄️ Data Management</h4>
+          <p class="settings-desc">Manage locally stored team updates.</p>
+          <div class="btn-row">
+            <button id="btnClearData" class="btn-danger btn-sm">🗑️ Clear All Data</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification Overlay -->
+    <div id="toastMessage" class="toast hidden"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
+
