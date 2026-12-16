@@ -24,6 +24,10 @@ let appState = {
   aiProvider: "openrouter",
   apiKey: OPENROUTER_DEFAULT_KEY,
   aiModel: OPENROUTER_DEFAULT_MODEL,
+  githubToken: "",
+  githubUsernameSelf: "",
+  githubProjectOverrides: {},
+  githubEmployeeOverrides: {},
   activeFilterProject: "all",
   activeDatePreset: "this_week",
   filterDateFrom: "",
@@ -52,6 +56,35 @@ document.addEventListener("DOMContentLoaded", async () => {
   chrome.runtime.sendMessage({ type: "CLEAR_BADGE" });
 });
 
+function extractGitHubRepoFromText(text) {
+  if (!text || !window.TeamPulseGitHub) return "";
+  const m = String(text).match(/https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/i);
+  return m ? window.TeamPulseGitHub.normalizeGitHubRepo(m[0]) : "";
+}
+
+function mergeProjectGitHubOverrides(projects = []) {
+  const overrides = appState.githubProjectOverrides || {};
+  return projects.map((p) => {
+    const ov = overrides[String(p.id)] || {};
+    return {
+      ...p,
+      github_repo: p.github_repo || ov.github_repo || extractGitHubRepoFromText(p.description) || "",
+      github_branch: p.github_branch || ov.github_branch || ""
+    };
+  });
+}
+
+function mergeEmployeeGitHubOverrides(employees = []) {
+  const overrides = appState.githubEmployeeOverrides || {};
+  return employees.map((e) => {
+    const ov = overrides[String(e.id)] || {};
+    return {
+      ...e,
+      github_username: e.github_username || ov.github_username || ""
+    };
+  });
+}
+
 // Load state from chrome.storage.local
 async function loadState() {
   return new Promise((resolve) => {
@@ -68,12 +101,20 @@ async function loadState() {
       "notificationsEnabled",
       "aiProvider",
       "apiKey",
-      "aiModel"
+      "aiModel",
+      "githubToken",
+      "githubUsernameSelf",
+      "githubProjectOverrides",
+      "githubEmployeeOverrides"
     ], (data) => {
       appState.updates = data.teamUpdates || [];
       appState.chatHistory = data.chatHistory || [];
-      appState.employees = data.cachedEmployees || [];
-      appState.projects = data.cachedProjects || [];
+      appState.githubToken = data.githubToken || "";
+      appState.githubUsernameSelf = data.githubUsernameSelf || "";
+      appState.githubProjectOverrides = data.githubProjectOverrides || {};
+      appState.githubEmployeeOverrides = data.githubEmployeeOverrides || {};
+      appState.employees = mergeEmployeeGitHubOverrides(data.cachedEmployees || []);
+      appState.projects = mergeProjectGitHubOverrides(data.cachedProjects || []);
       appState.tasks = data.cachedTasks || [];
       appState.subtasks = data.cachedSubtasks || [];
       appState.projectMembers = data.cachedProjectMembers || [];
@@ -167,11 +208,11 @@ async function syncSupabaseData() {
 
     if (empRes.ok) {
       const emps = await empRes.json();
-      if (Array.isArray(emps)) appState.employees = emps;
+      if (Array.isArray(emps)) appState.employees = mergeEmployeeGitHubOverrides(emps);
     }
     if (projRes.ok) {
       const projs = await projRes.json();
-      if (Array.isArray(projs)) appState.projects = projs;
+      if (Array.isArray(projs)) appState.projects = mergeProjectGitHubOverrides(projs);
     }
     if (taskRes.ok) {
       const tasks = await taskRes.json();
@@ -570,11 +611,156 @@ function initVoiceInput(input) {
 // -------------------------------------------------------------
 // 6. QUERY PROCESSOR WITH CONVERSATION CONTEXT & CRUD ACTIONS
 // -------------------------------------------------------------
+async function fetchGitHubWorkForQuery(userQuery) {
+  const gh = window.TeamPulseGitHub;
+  if (!gh) return null;
+
+  const intent = gh.parseWorkQueryIntent(userQuery, appState);
+  if (!intent.isWorkSummaryQuery) return null;
+
+  const { contributor, dateRange, sourceFilter, targetProjects, explicitProject } = intent;
+
+  // 1. Filter manual updates when sourceFilter !== "github"
+  let filteredManualUpdates = [];
+  if (sourceFilter !== "github") {
+    filteredManualUpdates = appState.updates.filter((u) => {
+      const itemDate = new Date(u.timestamp || u.date);
+      if (dateRange.dateFrom && itemDate < dateRange.dateFrom) return false;
+      if (dateRange.dateTo && itemDate > dateRange.dateTo) return false;
+      if (explicitProject && u.project?.toLowerCase() !== explicitProject.name.toLowerCase()) return false;
+      if (contributor) {
+        const m = (u.member || "").trim().toLowerCase();
+        const empName = (contributor.name || "").trim().toLowerCase();
+        const first = empName.split(/\s+/)[0];
+        if (m !== empName && !(first.length >= 3 && m.includes(first))) return false;
+      }
+      return true;
+    });
+  }
+
+  // 2. Fetch GitHub commits when sourceFilter !== "manual"
+  const warnings = [];
+  let filteredCommits = [];
+  const repoProjects = targetProjects.filter((p) => Boolean(gh.normalizeGitHubRepo(p.github_repo)));
+
+  if (sourceFilter !== "manual") {
+    if (repoProjects.length === 0) {
+      if (sourceFilter === "github") {
+        warnings.push("No projects have a GitHub repository linked yet. Add a repository in the Manage → Projects tab.");
+      }
+    } else if (!appState.githubToken) {
+      warnings.push("GitHub token is not configured in Settings; private repository commits could not be fetched.");
+    } else {
+      const results = await Promise.all(
+        repoProjects.map((proj) =>
+          gh.fetchRepoCommits({
+            token: appState.githubToken,
+            repo: proj.github_repo,
+            branch: proj.github_branch || "",
+            sinceIso: dateRange.dateFrom.toISOString(),
+            untilIso: dateRange.dateTo.toISOString(),
+            projectId: proj.id,
+            projectName: proj.name
+          })
+        )
+      );
+
+      const allCommits = [];
+      for (const res of results) {
+        if (res.error) {
+          warnings.push(res.error.message);
+        }
+        if (Array.isArray(res.commits)) {
+          allCommits.push(...res.commits);
+        }
+      }
+      filteredCommits = gh.filterCommitsByContributor(allCommits, contributor);
+    }
+  }
+
+  const deduped = gh.deduplicateWorkItems(filteredCommits, filteredManualUpdates);
+
+  return {
+    intent,
+    commits: filteredCommits,
+    manualUpdates: filteredManualUpdates,
+    deduped,
+    warnings: Array.from(new Set(warnings))
+  };
+}
+
+function formatGitHubWorkMarkdown(githubWork) {
+  const { intent, deduped, warnings } = githubWork;
+  const who = intent.contributor ? intent.contributor.name : "Team";
+  const sourceLabel =
+    intent.sourceFilter === "github"
+      ? "GitHub Commits Only"
+      : intent.sourceFilter === "manual"
+        ? "Manual Updates Only"
+        : "GitHub + Manual Updates";
+
+  const lines = [`### Work Summary: ${who} (${intent.dateRange.periodLabel})`, `*Source: ${sourceLabel}*`, ""];
+
+  if (warnings.length > 0) {
+    for (const w of warnings) {
+      lines.push(`> ⚠️ ${w}`);
+    }
+    lines.push("");
+  }
+
+  if (deduped.projects.length === 0 || deduped.totalDedupedTasks === 0) {
+    lines.push(`No matching ${intent.sourceFilter === "github" ? "commits" : intent.sourceFilter === "manual" ? "manual updates" : "commits or updates"} found for **${who}** during **${intent.dateRange.periodLabel}**.`);
+    return lines.join("\n");
+  }
+
+  for (const proj of deduped.projects) {
+    if (proj.tasks.length === 0) continue;
+    lines.push(`**${proj.projectName}**`);
+    proj.tasks.forEach((t, idx) => {
+      const repeatBadge = t.count > 1 ? ` *(consolidated ${t.count} entries)*` : "";
+      lines.push(`${idx + 1}. ${t.title}${repeatBadge}`);
+    });
+    lines.push("");
+  }
+
+  if (deduped.totalRawCommits > deduped.totalDedupedTasks) {
+    lines.push(`*Summarized ${deduped.totalDedupedTasks} unique tasks (duplicates removed from ${deduped.totalRawCommits} commits).*`);
+  }
+
+  return lines.join("\n");
+}
+
+function buildGitHubContextForLLM(githubWork) {
+  if (!githubWork) return "";
+  const { intent, deduped, warnings } = githubWork;
+  const who = intent.contributor ? `${intent.contributor.name} (${intent.contributor.github_username || intent.contributor.email || "no GitHub username mapped"})` : "All contributors";
+  const projText = deduped.projects
+    .map((p) => {
+      const items = p.tasks.map((t, i) => `  ${i + 1}. ${t.title} [sources: ${t.sources.join("+")}, occurrences: ${t.count}]`).join("\n");
+      return `- Project: ${p.projectName} (${p.commitCount} commits, ${p.manualCount} manual updates)\n${items || "  (no tasks)"}`;
+    })
+    .join("\n");
+
+  return `\n\nDynamic Work Query Context (USE THIS DATA TO ANSWER):
+- Target Contributor: ${who}
+- Resolved Date Range: ${intent.dateRange.periodLabel} (${intent.dateRange.dateFrom.toLocaleString()} to ${intent.dateRange.dateTo.toLocaleString()})
+- Requested Source Filter: ${intent.sourceFilter} (if "github", report ONLY GitHub commits; if "manual", report ONLY manual updates; if "both", combine and deduplicate both)
+- Warnings: ${warnings.length > 0 ? warnings.join(" | ") : "None"}
+- Pre-Deduplicated Work Items:
+${projText || "None found for this period."}
+
+INSTRUCTIONS FOR THIS QUERY:
+- Summarize what the contributor worked on per project, removing any remaining semantic duplicates or repetitive WIP tasks.
+- If no commits/updates were found, state that clearly without inventing tasks.
+- If there are warnings (e.g. missing token or inaccessible repository), mention them clearly.`;
+}
+
 async function processUserQuery(userQuery) {
+  const githubWork = await fetchGitHubWorkForQuery(userQuery);
   let llmError = null;
   if (appState.aiProvider !== "local" && appState.apiKey) {
     try {
-      const llmResult = await queryLLMAgent(userQuery);
+      const llmResult = await queryLLMAgent(userQuery, githubWork);
       if (llmResult) return llmResult;
     } catch (err) {
       llmError = err.message || "LLM request failed";
@@ -582,7 +768,7 @@ async function processUserQuery(userQuery) {
     }
   }
 
-  return await answerWithSmartEngine(userQuery, llmError);
+  return await answerWithSmartEngine(userQuery, llmError, githubWork);
 }
 
 function buildWorkspaceContext() {
@@ -590,9 +776,13 @@ function buildWorkspaceContext() {
     `${idx + 1}. [ID: ${e.id}] ${e.name}${e.role ? ` (Role: ${e.role})` : ''}${e.email ? ` [Email: ${e.email}]` : ''}${e.phone ? ` [Phone: ${e.phone}]` : ''}`
   ).join("\n");
 
-  const projList = appState.projects.map((p, idx) => 
-    `${idx + 1}. [ID: ${p.id}] ${p.name}${p.key ? ` [Key: ${p.key}]` : ''} - Status: ${p.status || 'Active'}${p.start_date ? ` (Start: ${p.start_date})` : ''}${p.deadline ? ` (Deadline: ${p.deadline})` : ''}`
-  ).join("\n");
+  const projList = appState.projects.map((p, idx) => {
+    const memberNames = appState.projectMembers
+      .filter(pm => String(pm.project_id) === String(p.id))
+      .map(pm => appState.employees.find(e => String(e.id) === String(pm.employee_id))?.name)
+      .filter(Boolean);
+    return `${idx + 1}. [ID: ${p.id}] ${p.name}${p.key ? ` [Key: ${p.key}]` : ''} - Status: ${p.status || 'Active'}${p.github_repo ? ` [Repo: ${p.github_repo}]` : ''}${memberNames.length ? ` [Members: ${memberNames.join(", ")}]` : ''}${p.start_date ? ` (Start: ${p.start_date})` : ''}${p.deadline ? ` (Deadline: ${p.deadline})` : ''}`;
+  }).join("\n");
 
   const taskList = appState.tasks.map((t, idx) => {
     const proj = appState.projects.find(p => p.id === t.project_id);
@@ -630,8 +820,8 @@ ${updatesList}`;
 }
 
 // Query LLM (Passes Full Conversation History + CRUD Action Protocol)
-async function queryLLMAgent(userQuery) {
-  const context = buildWorkspaceContext();
+async function queryLLMAgent(userQuery, githubWork = null) {
+  const context = buildWorkspaceContext() + buildGitHubContextForLLM(githubWork);
   const systemPrompt = `You are TeamPulse AI, an intelligent project manager and team assistant.
 You have complete knowledge of the user's workspace, including team members/employees, projects, tasks, subtasks, and hourly team updates.
 You have conversation memory: you MUST read and understand the previous messages in the conversation to resolve pronouns, references, and follow-up questions.
@@ -639,11 +829,15 @@ You have conversation memory: you MUST read and understand the previous messages
 CRUD CAPABILITIES:
 You can CREATE, UPDATE, and DELETE employees, projects, tasks, and subtasks in Supabase!
 - When the user asks to create/update/delete an item, check if you have the required fields:
-  - create_employee requires: name (optional: role, email, phone)
-  - create_project requires: name (optional: key, status, description)
+  - create_employee requires: name (optional: role, email, phone, github_username)
+  - create_project requires: name (optional: key, status, description, github_repo, github_branch)
   - create_task requires: title, project_id or project_name (optional: status, priority, assignee, type)
   - create_subtask requires: title, task_id or task_title (optional: status, priority)
+  - assign_project_member requires: project_id or project_name, employee_id or employee_name (assigns a team member directly to a project)
+  - remove_project_member requires: project_id or project_name, employee_id or employee_name
   - update_* / delete_* requires: id or name/title of the existing record.
+  - IMPORTANT: Whenever the user provides a GitHub repository URL or \`owner/repo\` for a project, ALWAYS put it in \`github_repo\` (and branch in \`github_branch\`), NEVER in \`description\`. Whenever the user provides a GitHub username for an employee, put it in \`github_username\`.
+  - IMPORTANT: You CAN assign team members directly to a project using \`assign_project_member\` (do NOT say assignment only happens at the task level).
 - If required fields are MISSING (for example, the user says "can u create the employee" without giving a name), DO NOT list employees and DO NOT output a json-action block. Instead, ask the user clearly for the missing details (e.g., Name, and optionally Role, Email, Phone).
 - When you DO have the required details, output a \`\`\`json-action\`\`\` block with either a single action object OR a JSON array of multiple actions (use an array whenever the user asks to create, update, or delete multiple records at once, e.g. "delete all projects" or "remove A and B"):
   \`\`\`json-action
@@ -651,7 +845,7 @@ You can CREATE, UPDATE, and DELETE employees, projects, tasks, and subtasks in S
     {"action":"create_employee","data":{"name":"John Doe","role":"Developer","email":"john@example.com"}}
   ]
   \`\`\`
-  Supported actions: create_employee, update_employee, delete_employee, create_project, update_project, delete_project, create_task, update_task, delete_task, create_subtask, update_subtask, delete_subtask.
+  Supported actions: create_employee, update_employee, delete_employee, create_project, update_project, delete_project, assign_project_member, remove_project_member, create_task, update_task, delete_task, create_subtask, update_subtask, delete_subtask.
   For update_* include "id" (or "name"/"title") and "data": { ...fields }.
   For delete_* include "id" (or "name"/"title").
 
@@ -843,13 +1037,29 @@ async function executeCrudAction(actionObj) {
 
   if (action === "create_employee") {
     if (!data.name) throw new Error("Employee name is required.");
-    const created = await supabaseRequest("employees", "POST", "", {
+    const payload = {
       name: data.name,
       role: data.role || null,
       email: data.email || null,
       phone: data.phone || null,
       owner_id: ownerId
-    });
+    };
+    if (data.github_username) payload.github_username = String(data.github_username).trim();
+    let created;
+    try {
+      created = await supabaseRequest("employees", "POST", "", payload);
+    } catch (err) {
+      if (/github_username/i.test(err.message || "")) {
+        delete payload.github_username;
+        created = await supabaseRequest("employees", "POST", "", payload);
+      } else {
+        throw err;
+      }
+    }
+    if (data.github_username && created?.id) {
+      appState.githubEmployeeOverrides[String(created.id)] = { github_username: String(data.github_username).trim() };
+      chrome.storage.local.set({ githubEmployeeOverrides: appState.githubEmployeeOverrides });
+    }
     await syncSupabaseData();
     return `✅ Created employee **${created?.name || data.name}**${created?.id ? ` (ID: ${created.id})` : ""}.`;
   }
@@ -862,7 +1072,28 @@ async function executeCrudAction(actionObj) {
     if (data.role !== undefined) patch.role = data.role;
     if (data.email !== undefined) patch.email = data.email;
     if (data.phone !== undefined) patch.phone = data.phone;
-    const updated = await supabaseRequest("employees", "PATCH", `?id=eq.${target.id}`, patch);
+    if (data.github_username !== undefined) patch.github_username = data.github_username ? String(data.github_username).trim() : null;
+
+    let updated = null;
+    if (Object.keys(patch).length > 0) {
+      try {
+        updated = await supabaseRequest("employees", "PATCH", `?id=eq.${target.id}`, patch);
+      } catch (err) {
+        if (/github_username/i.test(err.message || "")) {
+          const cleanPatch = { ...patch };
+          delete cleanPatch.github_username;
+          if (Object.keys(cleanPatch).length > 0) {
+            updated = await supabaseRequest("employees", "PATCH", `?id=eq.${target.id}`, cleanPatch);
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (data.github_username !== undefined) {
+      appState.githubEmployeeOverrides[String(target.id)] = { github_username: data.github_username ? String(data.github_username).trim() : "" };
+      chrome.storage.local.set({ githubEmployeeOverrides: appState.githubEmployeeOverrides });
+    }
     await syncSupabaseData();
     return `✅ Updated employee **${updated?.name || target.name}** (ID: ${target.id}).`;
   }
@@ -878,7 +1109,10 @@ async function executeCrudAction(actionObj) {
   if (action === "create_project") {
     if (!data.name) throw new Error("Project name is required.");
     const autoKey = (data.key || data.name).toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 14) || `PRJ-${Date.now()}`;
-    const created = await supabaseRequest("projects", "POST", "", {
+    const normRepo = data.github_repo && window.TeamPulseGitHub
+      ? window.TeamPulseGitHub.normalizeGitHubRepo(data.github_repo)
+      : (data.github_repo || "");
+    const payload = {
       name: data.name,
       key: autoKey,
       status: data.status || "Planning",
@@ -886,21 +1120,74 @@ async function executeCrudAction(actionObj) {
       start_date: data.start_date || null,
       deadline: data.deadline || null,
       owner_id: ownerId
-    });
+    };
+    if (normRepo) payload.github_repo = normRepo;
+    if (data.github_branch) payload.github_branch = String(data.github_branch).trim();
+
+    let created;
+    try {
+      created = await supabaseRequest("projects", "POST", "", payload);
+    } catch (err) {
+      if (/github_/i.test(err.message || "")) {
+        delete payload.github_repo;
+        delete payload.github_branch;
+        created = await supabaseRequest("projects", "POST", "", payload);
+      } else {
+        throw err;
+      }
+    }
+    if ((normRepo || data.github_branch) && created?.id) {
+      appState.githubProjectOverrides[String(created.id)] = {
+        github_repo: normRepo || "",
+        github_branch: data.github_branch ? String(data.github_branch).trim() : ""
+      };
+      chrome.storage.local.set({ githubProjectOverrides: appState.githubProjectOverrides });
+    }
     await syncSupabaseData();
-    return `✅ Created project **${created?.name || data.name}** [${created?.key || autoKey}].`;
+    return `✅ Created project **${created?.name || data.name}** [${created?.key || autoKey}]${normRepo ? ` (Repo: ${normRepo})` : ""}.`;
   }
 
   if (action === "update_project") {
     const target = findEntityRecord(appState.projects, actionObj.id || actionObj.name || data.id || data.name, ["name", "key"]);
     if (!target) throw new Error("Project not found.");
     const patch = {};
-    ["name", "key", "status", "description", "start_date", "deadline"].forEach(k => {
+    ["name", "key", "status", "description", "start_date", "deadline", "github_branch"].forEach(k => {
       if (data[k] !== undefined) patch[k] = data[k];
     });
-    const updated = await supabaseRequest("projects", "PATCH", `?id=eq.${target.id}`, patch);
+    if (data.github_repo !== undefined) {
+      const normRepo = data.github_repo && window.TeamPulseGitHub
+        ? window.TeamPulseGitHub.normalizeGitHubRepo(data.github_repo)
+        : (data.github_repo || "");
+      patch.github_repo = normRepo || null;
+    }
+
+    let updated = null;
+    if (Object.keys(patch).length > 0) {
+      try {
+        updated = await supabaseRequest("projects", "PATCH", `?id=eq.${target.id}`, patch);
+      } catch (err) {
+        if (/github_/i.test(err.message || "")) {
+          const cleanPatch = { ...patch };
+          delete cleanPatch.github_repo;
+          delete cleanPatch.github_branch;
+          if (Object.keys(cleanPatch).length > 0) {
+            updated = await supabaseRequest("projects", "PATCH", `?id=eq.${target.id}`, cleanPatch);
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (data.github_repo !== undefined || data.github_branch !== undefined) {
+      const prev = appState.githubProjectOverrides[String(target.id)] || {};
+      appState.githubProjectOverrides[String(target.id)] = {
+        github_repo: patch.github_repo !== undefined ? (patch.github_repo || "") : (prev.github_repo || target.github_repo || ""),
+        github_branch: patch.github_branch !== undefined ? (patch.github_branch || "") : (prev.github_branch || target.github_branch || "")
+      };
+      chrome.storage.local.set({ githubProjectOverrides: appState.githubProjectOverrides });
+    }
     await syncSupabaseData();
-    return `✅ Updated project **${updated?.name || target.name}** (ID: ${target.id}).`;
+    return `✅ Updated project **${updated?.name || target.name}** (ID: ${target.id})${patch.github_repo ? ` (Repo: ${patch.github_repo})` : ""}.`;
   }
 
   if (action === "delete_project") {
@@ -909,6 +1196,44 @@ async function executeCrudAction(actionObj) {
     await supabaseRequest("projects", "DELETE", `?id=eq.${target.id}`);
     await syncSupabaseData();
     return `🗑️ Deleted project **${target.name}** (ID: ${target.id}).`;
+  }
+
+  if (action === "assign_project_member" || action === "remove_project_member") {
+    const proj = findEntityRecord(appState.projects, actionObj.project_id || data.project_id || actionObj.project_name || data.project_name, ["name", "key"]);
+    if (!proj) throw new Error("Project not found.");
+    const emp = findEntityRecord(appState.employees, actionObj.employee_id || data.employee_id || actionObj.employee_name || data.employee_name || actionObj.name || data.name, ["name", "email"]);
+    if (!emp) throw new Error("Employee not found.");
+
+    if (action === "assign_project_member") {
+      const exists = appState.projectMembers.some(
+        pm => String(pm.project_id) === String(proj.id) && String(pm.employee_id) === String(emp.id)
+      );
+      if (exists) return `ℹ️ **${emp.name}** is already assigned to **${proj.name}**.`;
+      try {
+        await supabaseRequest("project_members", "POST", "", {
+          project_id: proj.id,
+          employee_id: emp.id,
+          name: emp.name,
+          owner_id: ownerId
+        });
+      } catch (err) {
+        if (/owner_id/i.test(err.message || "")) {
+          await supabaseRequest("project_members", "POST", "", {
+            project_id: proj.id,
+            employee_id: emp.id,
+            name: emp.name
+          });
+        } else {
+          throw err;
+        }
+      }
+      await syncSupabaseData();
+      return `✅ Assigned **${emp.name}** to project **${proj.name}**.`;
+    } else {
+      await supabaseRequest("project_members", "DELETE", `?project_id=eq.${proj.id}&employee_id=eq.${emp.id}`);
+      await syncSupabaseData();
+      return `🗑️ Removed **${emp.name}** from project **${proj.name}**.`;
+    }
   }
 
   if (action === "create_task") {
@@ -1373,9 +1698,18 @@ async function handleSmartCrudIntent(query) {
   };
 }
 
-async function answerWithSmartEngine(query, llmError = null) {
+async function answerWithSmartEngine(query, llmError = null, githubWork = null) {
   const crudResponse = await handleSmartCrudIntent(query);
   if (crudResponse) return crudResponse;
+
+  if (githubWork && (githubWork.commits.length > 0 || githubWork.warnings.length > 0 || githubWork.intent.contributor || githubWork.intent.sourceFilter === "github")) {
+    const md = formatGitHubWorkMarkdown(githubWork);
+    return {
+      isReport: false,
+      text: formatMarkdownToHtml(md),
+      rawContent: md
+    };
+  }
 
   // Check if user is replying to a previous "provide details to create ..." prompt
   const lastAssistant = [...appState.chatHistory].reverse().find(m => m.role === "assistant");
@@ -2219,9 +2553,15 @@ function renderManageForm(record = null) {
           <input type="text" id="mEmpPhone" class="form-input" value="${escapeHtml(record?.phone || "")}" placeholder="Optional">
         </div>
       </div>
-      <div class="form-group">
-        <label for="mEmpEmail">Email</label>
-        <input type="email" id="mEmpEmail" class="form-input" value="${escapeHtml(record?.email || "")}" placeholder="name@company.com">
+      <div class="form-row">
+        <div class="form-group flex-1">
+          <label for="mEmpEmail">Email</label>
+          <input type="email" id="mEmpEmail" class="form-input" value="${escapeHtml(record?.email || "")}" placeholder="name@company.com">
+        </div>
+        <div class="form-group flex-1">
+          <label for="mEmpGithub">GitHub Username</label>
+          <input type="text" id="mEmpGithub" class="form-input" value="${escapeHtml(record?.github_username || "")}" placeholder="e.g. rakesh-dev">
+        </div>
       </div>
     `;
   } else if (entity === "projects") {
@@ -2250,9 +2590,32 @@ function renderManageForm(record = null) {
           <input type="date" id="mProjDeadline" class="form-input" value="${escapeHtml(record?.deadline || "")}">
         </div>
       </div>
+      <div class="form-row">
+        <div class="form-group flex-1">
+          <label for="mProjGithubRepo">GitHub Repo (owner/repo or URL)</label>
+          <input type="text" id="mProjGithubRepo" class="form-input" value="${escapeHtml(record?.github_repo || "")}" placeholder="e.g. org/private-repo">
+        </div>
+        <div class="form-group" style="width: 120px;">
+          <label for="mProjGithubBranch">Branch (opt)</label>
+          <input type="text" id="mProjGithubBranch" class="form-input" value="${escapeHtml(record?.github_branch || "")}" placeholder="default">
+        </div>
+      </div>
       <div class="form-group">
         <label for="mProjDesc">Description</label>
         <input type="text" id="mProjDesc" class="form-input" value="${escapeHtml(record?.description || "")}" placeholder="Optional summary">
+      </div>
+      <div class="form-group">
+        <label>Team Members</label>
+        <div id="mProjMembers" style="display:flex; gap:8px; flex-wrap:wrap; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg-main); font-size:12px;">
+          ${appState.employees.length === 0
+            ? `<span style="color:var(--text-muted);">No employees yet</span>`
+            : appState.employees.map(emp => {
+                const checked = record
+                  ? appState.projectMembers.some(pm => String(pm.project_id) === String(record.id) && String(pm.employee_id) === String(emp.id))
+                  : false;
+                return `<label style="display:inline-flex; align-items:center; gap:4px; margin:0; font-weight:400;"><input type="checkbox" value="${emp.id}" ${checked ? "checked" : ""}> ${escapeHtml(emp.name)}</label>`;
+              }).join("")}
+        </div>
       </div>
     `;
   } else if (entity === "tasks") {
@@ -2341,21 +2704,35 @@ async function handleManageFormSubmit(e) {
   const action = `${isEdit ? "update" : "create"}_${singular}`;
 
   let data = {};
+  let ghExtra = null;
   if (entity === "employees") {
+    const githubUsername = document.getElementById("mEmpGithub")?.value.trim() || null;
     data = {
       name: document.getElementById("mEmpName").value.trim(),
       role: document.getElementById("mEmpRole").value.trim() || null,
       phone: document.getElementById("mEmpPhone").value.trim() || null,
-      email: document.getElementById("mEmpEmail").value.trim() || null
+      email: document.getElementById("mEmpEmail").value.trim() || null,
+      github_username: githubUsername
     };
+    ghExtra = { type: "employee", payload: { github_username: githubUsername || "" } };
   } else if (entity === "projects") {
+    const rawRepo = document.getElementById("mProjGithubRepo")?.value.trim() || "";
+    const normalizedRepo = window.TeamPulseGitHub ? window.TeamPulseGitHub.normalizeGitHubRepo(rawRepo) : rawRepo;
+    if (rawRepo && !normalizedRepo) {
+      showToast("⚠️ GitHub Repo must be in owner/repo or GitHub URL format.");
+      return;
+    }
+    const githubBranch = document.getElementById("mProjGithubBranch")?.value.trim() || null;
     data = {
       name: document.getElementById("mProjName").value.trim(),
       key: document.getElementById("mProjKey").value.trim() || undefined,
       status: document.getElementById("mProjStatus").value,
       deadline: document.getElementById("mProjDeadline").value || null,
-      description: document.getElementById("mProjDesc").value.trim() || null
+      description: document.getElementById("mProjDesc").value.trim() || null,
+      github_repo: normalizedRepo || null,
+      github_branch: githubBranch
     };
+    ghExtra = { type: "project", payload: { github_repo: normalizedRepo || "", github_branch: githubBranch || "" } };
   } else if (entity === "tasks") {
     data = {
       title: document.getElementById("mTaskTitle").value.trim(),
@@ -2374,7 +2751,61 @@ async function handleManageFormSubmit(e) {
   }
 
   try {
-    await executeCrudAction({ action, id: manageState.editingId, data });
+    try {
+      await executeCrudAction({ action, id: manageState.editingId, data });
+    } catch (crudErr) {
+      // Graceful fallback if Supabase schema doesn't yet include github_* columns
+      if (/github_/i.test(crudErr.message || "")) {
+        const cleanData = { ...data };
+        delete cleanData.github_username;
+        delete cleanData.github_repo;
+        delete cleanData.github_branch;
+        await executeCrudAction({ action, id: manageState.editingId, data: cleanData });
+      } else {
+        throw crudErr;
+      }
+    }
+
+    // Persist local GitHub mapping overrides as fallback and merge onto appState
+    if (ghExtra && ghExtra.type === "employee") {
+      const savedEmp = appState.employees.find(emp => emp.name === data.name);
+      if (savedEmp) {
+        appState.githubEmployeeOverrides[String(savedEmp.id)] = ghExtra.payload;
+        chrome.storage.local.set({ githubEmployeeOverrides: appState.githubEmployeeOverrides });
+        appState.employees = mergeEmployeeGitHubOverrides(appState.employees);
+      }
+    } else if (ghExtra && ghExtra.type === "project") {
+      const savedProj = appState.projects.find(p => p.name === data.name);
+      if (savedProj) {
+        appState.githubProjectOverrides[String(savedProj.id)] = ghExtra.payload;
+        chrome.storage.local.set({ githubProjectOverrides: appState.githubProjectOverrides });
+        appState.projects = mergeProjectGitHubOverrides(appState.projects);
+
+        // Sync selected team members in project_members
+        const membersBox = document.getElementById("mProjMembers");
+        if (membersBox) {
+          const selectedIds = new Set(
+            Array.from(membersBox.querySelectorAll('input[type="checkbox"]:checked')).map(cb => String(cb.value))
+          );
+          const existingIds = new Set(
+            appState.projectMembers
+              .filter(pm => String(pm.project_id) === String(savedProj.id))
+              .map(pm => String(pm.employee_id))
+          );
+          for (const empId of selectedIds) {
+            if (!existingIds.has(empId)) {
+              await executeCrudAction({ action: "assign_project_member", data: { project_id: savedProj.id, employee_id: empId } });
+            }
+          }
+          for (const empId of existingIds) {
+            if (!selectedIds.has(empId)) {
+              await executeCrudAction({ action: "remove_project_member", data: { project_id: savedProj.id, employee_id: empId } });
+            }
+          }
+        }
+      }
+    }
+
     manageState.editingId = null;
     renderManageForm();
     renderManageList();
@@ -2438,10 +2869,14 @@ function renderManageList() {
 
     if (entity === "employees") {
       title = item.name;
-      meta = [item.role, item.email, item.phone].filter(Boolean).map(escapeHtml).join(" • ");
+      meta = [item.role, item.github_username ? `@${item.github_username}` : "", item.email, item.phone].filter(Boolean).map(escapeHtml).join(" • ");
     } else if (entity === "projects") {
       title = `${item.name} ${item.key ? `[${item.key}]` : ""}`;
-      meta = [item.status || "Planning", item.deadline ? `Due ${item.deadline}` : ""].filter(Boolean).map(escapeHtml).join(" • ");
+      const memberNames = appState.projectMembers
+        .filter(pm => String(pm.project_id) === String(item.id))
+        .map(pm => appState.employees.find(e => String(e.id) === String(pm.employee_id))?.name)
+        .filter(Boolean);
+      meta = [item.status || "Planning", item.github_repo ? `🐙 ${item.github_repo}` : "", memberNames.length ? `👥 ${memberNames.join(", ")}` : "", item.deadline ? `Due ${item.deadline}` : ""].filter(Boolean).map(escapeHtml).join(" • ");
     } else if (entity === "tasks") {
       const proj = appState.projects.find(p => Number(p.id) === Number(item.project_id));
       title = item.title;
@@ -2615,6 +3050,92 @@ function initSettings() {
   const btnSaveAi = document.getElementById("btnSaveAiSettings");
   const btnClearData = document.getElementById("btnClearData");
   const btnTestSound = document.getElementById("btnTestSound");
+  const inputGithubToken = document.getElementById("settingGithubToken");
+  const btnSaveGithub = document.getElementById("btnSaveGithubSettings");
+  const githubTokenStatus = document.getElementById("githubTokenStatus");
+
+  if (inputGithubToken) inputGithubToken.value = appState.githubToken || "";
+  if (githubTokenStatus && appState.githubToken) {
+    githubTokenStatus.textContent = appState.githubUsernameSelf ? `🟢 Connected as @${appState.githubUsernameSelf}` : "🟢 Token saved locally";
+  }
+
+  if (btnSaveGithub) {
+    btnSaveGithub.addEventListener("click", async () => {
+      const token = inputGithubToken?.value.trim() || "";
+      if (!token) {
+        appState.githubToken = "";
+        appState.githubUsernameSelf = "";
+        chrome.storage.local.set({ githubToken: "", githubUsernameSelf: "" }, () => {
+          if (githubTokenStatus) githubTokenStatus.textContent = "Cleared.";
+          showToast("GitHub token cleared.");
+        });
+        return;
+      }
+
+      if (githubTokenStatus) githubTokenStatus.textContent = "Verifying...";
+      try {
+        const res = await window.TeamPulseGitHub.validateGitHubConnection(token);
+        if (!res.ok) {
+          if (githubTokenStatus) githubTokenStatus.textContent = `🔴 ${res.message}`;
+          showToast(`⚠️ ${res.message}`);
+          return;
+        }
+        appState.githubToken = token;
+        appState.githubUsernameSelf = res.login || "";
+        chrome.storage.local.set({ githubToken: token, githubUsernameSelf: appState.githubUsernameSelf }, () => {
+          if (githubTokenStatus) githubTokenStatus.textContent = `🟢 Connected as @${appState.githubUsernameSelf}`;
+          showToast(`🐙 GitHub connected as @${appState.githubUsernameSelf}!`);
+        });
+      } catch (err) {
+        if (githubTokenStatus) githubTokenStatus.textContent = `🔴 ${err.message}`;
+        showToast(`⚠️ GitHub check failed: ${err.message}`);
+      }
+    });
+  }
+
+  // Daily Summary Schedule (Time & Days)
+  const toggleDailySummary = document.getElementById("toggleDailySummary");
+  const inputDailyTime = document.getElementById("settingDailySummaryTime");
+  const daysContainer = document.getElementById("dailySummaryDays");
+  const btnSaveDailySummary = document.getElementById("btnSaveDailySummary");
+  const btnTestDailySummary = document.getElementById("btnTestDailySummary");
+
+  chrome.storage.local.get(["dailySummarySchedule"], (data) => {
+    const sched = data.dailySummarySchedule || { enabled: false, time: "19:30", days: [1, 2, 3, 4, 5], lastTriggeredDate: "" };
+    if (toggleDailySummary) toggleDailySummary.checked = Boolean(sched.enabled);
+    if (inputDailyTime && sched.time) inputDailyTime.value = sched.time;
+    if (daysContainer && Array.isArray(sched.days)) {
+      daysContainer.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = sched.days.includes(Number(cb.value));
+      });
+    }
+  });
+
+  if (btnSaveDailySummary) {
+    btnSaveDailySummary.addEventListener("click", () => {
+      const enabled = Boolean(toggleDailySummary?.checked);
+      const time = inputDailyTime?.value || "19:30";
+      const days = daysContainer
+        ? Array.from(daysContainer.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value))
+        : [1, 2, 3, 4, 5];
+
+      chrome.storage.local.get(["dailySummarySchedule"], (data) => {
+        const prev = data.dailySummarySchedule || {};
+        // Clear lastTriggeredDate if time changed so user can test/trigger at new time today
+        const lastTriggeredDate = prev.time === time ? (prev.lastTriggeredDate || "") : "";
+        const schedule = { enabled, time, days, lastTriggeredDate };
+        chrome.runtime.sendMessage({ type: "UPDATE_DAILY_SUMMARY_SCHEDULE", schedule }, () => {
+          showToast(enabled ? `📅 Daily Summary scheduled at ${time}` : "📅 Daily Summary schedule turned off.");
+        });
+      });
+    });
+  }
+
+  if (btnTestDailySummary) {
+    btnTestDailySummary.addEventListener("click", () => {
+      chrome.runtime.sendMessage({ type: "TEST_DAILY_SUMMARY_POPUP" });
+    });
+  }
 
   if (btnTestSound) {
     btnTestSound.addEventListener("click", () => {

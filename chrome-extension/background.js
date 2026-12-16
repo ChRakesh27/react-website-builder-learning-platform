@@ -2,19 +2,41 @@
 
 const ALARM_NAME = "hourly_team_update_alarm";
 const SNOOZE_ALARM_NAME = "team_update_snooze_alarm";
+const DAILY_SUMMARY_CHECK_ALARM = "daily_summary_check_alarm";
+const DAILY_SUMMARY_SNOOZE_ALARM = "daily_summary_snooze_alarm";
 const DEFAULT_INTERVAL_MINUTES = 60;
+
+const DEFAULT_DAILY_SUMMARY_SCHEDULE = {
+  enabled: false,
+  time: "19:30",
+  days: [1, 2, 3, 4, 5], // Mon-Fri
+  lastTriggeredDate: ""
+};
+
+function getLocalDateKey(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getLocalTimeHHMM(d = new Date()) {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 // Initialize alarms on extension install or update
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log("[TeamPulse] Extension installed/updated:", details.reason);
   await setupHourlyAlarm();
+  await setupDailySummaryAlarm();
   
   // Initialize default storage settings if not set
-  chrome.storage.local.get(["reminderInterval", "notificationsEnabled", "teamUpdates"], (result) => {
+  chrome.storage.local.get(["reminderInterval", "notificationsEnabled", "teamUpdates", "dailySummarySchedule"], (result) => {
     const defaults = {};
     if (result.reminderInterval === undefined) defaults.reminderInterval = DEFAULT_INTERVAL_MINUTES;
     if (result.notificationsEnabled === undefined) defaults.notificationsEnabled = true;
     if (!result.teamUpdates) defaults.teamUpdates = [];
+    if (!result.dailySummarySchedule) defaults.dailySummarySchedule = DEFAULT_DAILY_SUMMARY_SCHEDULE;
     if (Object.keys(defaults).length > 0) {
       chrome.storage.local.set(defaults);
     }
@@ -24,6 +46,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 // Re-register on browser startup
 chrome.runtime.onStartup.addListener(async () => {
   await setupHourlyAlarm();
+  await setupDailySummaryAlarm();
 });
 
 // Configure or reschedule the hourly alarm
@@ -55,8 +78,82 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_NAME || alarm.name === SNOOZE_ALARM_NAME) {
     console.log(`[TeamPulse] Alarm triggered: ${alarm.name}`);
     await triggerHourlyNotification();
+  } else if (alarm.name === DAILY_SUMMARY_CHECK_ALARM) {
+    await checkAndTriggerDailySummary();
+  } else if (alarm.name === DAILY_SUMMARY_SNOOZE_ALARM) {
+    await triggerDailySummaryPopup();
   }
 });
+
+async function setupDailySummaryAlarm() {
+  chrome.storage.local.get(["dailySummarySchedule"], (data) => {
+    const sched = data.dailySummarySchedule || DEFAULT_DAILY_SUMMARY_SCHEDULE;
+    chrome.alarms.clear(DAILY_SUMMARY_CHECK_ALARM, () => {
+      if (!sched.enabled) {
+        console.log("[TeamPulse] Daily Summary schedule is turned OFF.");
+        return;
+      }
+      chrome.alarms.create(DAILY_SUMMARY_CHECK_ALARM, {
+        delayInMinutes: 1,
+        periodInMinutes: 1
+      });
+      console.log(`[TeamPulse] Daily Summary check alarm active (${sched.time}, days: ${(sched.days || []).join(",")}).`);
+    });
+  });
+}
+
+async function checkAndTriggerDailySummary() {
+  chrome.storage.local.get(["dailySummarySchedule"], async (data) => {
+    const sched = data.dailySummarySchedule;
+    if (!sched || !sched.enabled || !sched.time) return;
+
+    const now = new Date();
+    const day = now.getDay();
+    const allowedDays = Array.isArray(sched.days) ? sched.days : [];
+    if (!allowedDays.includes(day)) return;
+
+    const todayKey = getLocalDateKey(now);
+    if (sched.lastTriggeredDate === todayKey) return;
+
+    const currentHHMM = getLocalTimeHHMM(now);
+    if (currentHHMM < sched.time) return;
+
+    const updated = { ...sched, lastTriggeredDate: todayKey };
+    chrome.storage.local.set({ dailySummarySchedule: updated }, () => {
+      triggerDailySummaryPopup();
+    });
+  });
+}
+
+async function triggerDailySummaryPopup() {
+  const notifId = `daily_summary_${Date.now()}`;
+  chrome.notifications.create(notifId, {
+    type: "basic",
+    iconUrl: "icons/icon128.png",
+    title: "📊 Daily Team Summary Ready",
+    message: "Click Continue in the popup to view today's updates, GitHub commits, and tasks for all employees.",
+    priority: 2,
+    requireInteraction: true
+  });
+  openDailySummaryPopup();
+}
+
+function openDailySummaryPopup() {
+  chrome.windows.getAll({ populate: true, windowTypes: ["popup"] }, (windows) => {
+    const existing = windows.find((w) => w.tabs && w.tabs.some((t) => t.url && t.url.includes("daily-summary.html")));
+    if (existing) {
+      chrome.windows.update(existing.id, { focused: true });
+    } else {
+      chrome.windows.create({
+        url: "daily-summary.html",
+        type: "popup",
+        width: 820,
+        height: 740,
+        focused: true
+      });
+    }
+  });
+}
 
 // Trigger Notification, play sound, set badge, and automatically open person-by-person check-in window
 async function triggerHourlyNotification() {
@@ -119,6 +216,11 @@ function openReminderPopup() {
 
 // Handle notification button clicks
 chrome.notifications.onButtonClicked.addListener((notifId, buttonIndex) => {
+  if (notifId.startsWith("daily_summary_")) {
+    openDailySummaryPopup();
+    chrome.notifications.clear(notifId);
+    return;
+  }
   if (buttonIndex === 0) {
     // Button 0: "Open Standup"
     openReminderPopup();
@@ -131,7 +233,11 @@ chrome.notifications.onButtonClicked.addListener((notifId, buttonIndex) => {
 
 // Handle notification body click
 chrome.notifications.onClicked.addListener((notifId) => {
-  openReminderPopup();
+  if (notifId.startsWith("daily_summary_")) {
+    openDailySummaryPopup();
+  } else {
+    openReminderPopup();
+  }
   chrome.notifications.clear(notifId);
 });
 
@@ -200,6 +306,28 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === "CLEAR_BADGE") {
     chrome.action.setBadgeText({ text: "" });
     chrome.storage.local.set({ hasPendingPrompt: false });
+    sendResponse({ success: true });
+    return true;
+  }
+
+  if (request.type === "UPDATE_DAILY_SUMMARY_SCHEDULE") {
+    chrome.storage.local.set({ dailySummarySchedule: request.schedule }, async () => {
+      await setupDailySummaryAlarm();
+      sendResponse({ success: true });
+    });
+    return true;
+  }
+
+  if (request.type === "TEST_DAILY_SUMMARY_POPUP") {
+    triggerDailySummaryPopup().then(() => {
+      sendResponse({ success: true });
+    });
+    return true;
+  }
+
+  if (request.type === "SNOOZE_DAILY_SUMMARY") {
+    const mins = parseInt(request.minutes, 10) || 15;
+    chrome.alarms.create(DAILY_SUMMARY_SNOOZE_ALARM, { delayInMinutes: mins });
     sendResponse({ success: true });
     return true;
   }

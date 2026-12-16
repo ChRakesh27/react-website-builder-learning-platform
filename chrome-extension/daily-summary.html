@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TeamPulse AI - Daily Team Summary</title>
+  <link rel="stylesheet" href="popup.css">
+  <style>
+    html,
+    body.daily-summary-page {
+      width: 100%;
+      height: auto;
+      min-height: 100vh;
+      margin: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: #f8fafc;
+      color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .ds-wrapper {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    .ds-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .ds-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .ds-sub {
+      font-size: 12px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .ds-gate-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+      margin-top: 24px;
+    }
+    .ds-gate-icon {
+      font-size: 40px;
+      margin-bottom: 10px;
+    }
+    .ds-gate-actions {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 20px;
+      flex-wrap: wrap;
+    }
+    .ds-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .ds-metric {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px;
+      text-align: center;
+    }
+    .ds-metric-val {
+      font-size: 20px;
+      font-weight: 700;
+      color: #2563eb;
+    }
+    .ds-metric-lbl {
+      font-size: 11px;
+      color: #64748b;
+    }
+    .ds-warnings {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      margin-bottom: 14px;
+    }
+    .ds-emp-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .ds-emp-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .ds-emp-name {
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .ds-emp-badge {
+      font-size: 11px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .ds-proj-block {
+      margin-top: 8px;
+    }
+    .ds-proj-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 4px;
+    }
+    .ds-list {
+      margin: 0 0 6px 18px;
+      padding: 0;
+      font-size: 13px;
+      color: #1e293b;
+    }
+    .ds-list li {
+      margin-bottom: 3px;
+    }
+    .ds-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-left: 6px;
+      background: #f1f5f9;
+      color: #475569;
+    }
+    .ds-toolbar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body class="daily-summary-page">
+  <div class="ds-wrapper">
+    <header class="ds-header">
+      <div>
+        <h1 class="ds-title">📊 Daily Team Summary</h1>
+        <div id="dsDateSubtitle" class="ds-sub">Loading date...</div>
+      </div>
+      <div id="dsToolbar" class="ds-toolbar hidden" style="margin:0; align-items:center;">
+        <select id="dsSourceSelect" class="form-select" style="width:auto; padding:5px 8px; font-size:12px;">
+          <option value="both" selected>Both (Git + Manual)</option>
+          <option value="github">Only Git</option>
+          <option value="manual">Only Manual</option>
+        </select>
+        <select id="dsRangeSelect" class="form-select" style="width:auto; padding:5px 8px; font-size:12px;">
+          <option value="today" selected>Today</option>
+          <option value="yesterday">Yesterday</option>
+          <option value="last 2 days">Last 2 days</option>
+          <option value="last 3 days">Last 3 days</option>
+          <option value="last 7 days">Last 7 days</option>
+        </select>
+        <button id="btnRefreshSummary" class="btn-secondary btn-sm">🔄 Refresh</button>
+        <button id="btnCopySummary" class="btn-secondary btn-sm">📋 Copy</button>
+        <button id="btnDownloadSummary" class="btn-secondary btn-sm">⬇️ Download .MD</button>
+      </div>
+    </header>
+
+    <!-- Step 1: Ask to Continue Gate -->
+    <section id="confirmGate" class="ds-gate-card">
+      <div class="ds-gate-icon">⏰</div>
+      <h2 style="margin: 0 0 8px; font-size: 18px;">Scheduled Daily Summary</h2>
+      <p style="margin: 0; color: #475569; font-size: 13px;">
+        Click <strong>Continue</strong> to fetch today's GitHub commits, manual updates, and current-date tasks for all employees.
+      </p>
+      <div class="ds-gate-actions">
+        <button id="btnContinueSummary" class="btn-primary" style="padding: 10px 22px; font-size: 14px;">▶ Continue &amp; Load Data</button>
+        <button id="btnSnoozeSummary" class="btn-secondary" style="padding: 10px 16px;">⏳ Snooze 15m</button>
+        <button id="btnDismissSummary" class="btn-danger" style="padding: 10px 16px;">✖ Dismiss</button>
+      </div>
+    </section>
+
+    <!-- Step 2: Loading -->
+    <section id="loadingView" class="ds-gate-card hidden">
+      <div class="ds-gate-icon">⏳</div>
+      <h3 style="margin: 0 0 6px;">Fetching Team Data...</h3>
+      <p id="loadingStatusText" style="margin: 0; color: #64748b; font-size: 13px;">
+        Reading today's updates, tasks, and GitHub commits across all employees...
+      </p>
+    </section>
+
+    <!-- Step 3: Summary Results -->
+    <section id="summaryView" class="hidden">
+      <div class="ds-metrics">
+        <div class="ds-metric">
+          <div id="mEmployees" class="ds-metric-val">0</div>
+          <div class="ds-metric-lbl">Employees</div>
+        </div>
+        <div class="ds-metric">
+          <div id="mTasks" class="ds-metric-val">0</div>
+          <div class="ds-metric-lbl">Unique Updates</div>
+        </div>
+        <div class="ds-metric">
+          <div id="mCommits" class="ds-metric-val">0</div>
+          <div class="ds-metric-lbl">GitHub Commits</div>
+        </div>
+        <div class="ds-metric">
+          <div id="mCurrentTasks" class="ds-metric-val">0</div>
+          <div class="ds-metric-lbl">Current Tasks</div>
+        </div>
+      </div>
+
+      <div id="dsWarnings" class="ds-warnings hidden"></div>
+      <div id="dsEmployeeList"></div>
+    </section>
+  </div>
+
+  <script src="github.js"></script>
+  <script src="daily-summary.js"></script>
+</body>
+</html>

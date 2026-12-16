@@ -105,9 +105,9 @@
             <p>Hello! I am your AI Team Reporting Agent. I track your team's hourly updates and generate reports based on what you need.</p>
             <p class="bubble-tip">💡 You can ask me:</p>
             <ul class="bubble-list">
+              <li><em>"What did Rakesh work on today?"</em></li>
+              <li><em>"What did Rakesh work on in the last 3 days?"</em></li>
               <li><em>"Generate weekly report for all projects"</em></li>
-              <li><em>"Report for project Website Builder from Monday to today"</em></li>
-              <li><em>"What are the updates from Sarah this week?"</em></li>
               <li><em>"List all current blockers and who is handling them"</em></li>
             </ul>
           </div>
@@ -338,6 +338,57 @@
         </div>
 
         <div class="settings-section card">
+          <h4 class="settings-title">🐙 GitHub Private Repo Access</h4>
+          <p class="settings-desc">Stored locally in this browser only. Used to summarize commits from your private project repos.</p>
+
+          <div class="form-group">
+            <label for="settingGithubToken">GitHub Personal Access Token (PAT)</label>
+            <input type="password" id="settingGithubToken" class="form-input" placeholder="ghp_... or github_pat_...">
+          </div>
+
+          <div class="btn-row" style="align-items: center;">
+            <button id="btnSaveGithubSettings" class="btn-secondary btn-sm">Test & Save Token</button>
+            <span id="githubTokenStatus" class="settings-desc" style="margin: 0;"></span>
+          </div>
+        </div>
+
+        <div class="settings-section card">
+          <h4 class="settings-title">📅 Daily Summary Schedule (Time &amp; Days)</h4>
+          <p class="settings-desc">Automatically open a popup at your chosen time and days, ask to continue, and show today's updates &amp; tasks for all employees.</p>
+
+          <div class="toggle-group">
+            <div>
+              <div class="toggle-label">Enable Scheduled Popup</div>
+              <div class="toggle-desc">Opens automatically on selected days &amp; time</div>
+            </div>
+            <input type="checkbox" id="toggleDailySummary" class="toggle-switch">
+          </div>
+
+          <div class="form-group" style="margin-top: 8px;">
+            <label for="settingDailySummaryTime">Popup Time</label>
+            <input type="time" id="settingDailySummaryTime" class="form-input" value="19:30">
+          </div>
+
+          <div class="form-group">
+            <label>Days of Week</label>
+            <div id="dailySummaryDays" style="display:flex; gap:6px; flex-wrap:wrap; font-size:12px;">
+              <label><input type="checkbox" value="1" checked> Mon</label>
+              <label><input type="checkbox" value="2" checked> Tue</label>
+              <label><input type="checkbox" value="3" checked> Wed</label>
+              <label><input type="checkbox" value="4" checked> Thu</label>
+              <label><input type="checkbox" value="5" checked> Fri</label>
+              <label><input type="checkbox" value="6"> Sat</label>
+              <label><input type="checkbox" value="0"> Sun</label>
+            </div>
+          </div>
+
+          <div class="btn-row" style="flex-wrap: wrap;">
+            <button id="btnSaveDailySummary" class="btn-secondary btn-sm">Save Schedule</button>
+            <button type="button" id="btnTestDailySummary" class="btn-secondary btn-sm">▶ Test Popup Now</button>
+          </div>
+        </div>
+
+        <div class="settings-section card">
           <h4 class="settings-title">🗄️ Data Management</h4>
           <p class="settings-desc">Manage locally stored team updates.</p>
           <div class="btn-row">
@@ -351,6 +402,7 @@
     <div id="toastMessage" class="toast hidden"></div>
   </div>
 
+  <script src="github.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

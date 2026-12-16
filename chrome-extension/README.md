@@ -47,6 +47,14 @@ When the hourly popup opens, it prompts you for updates **for each team person**
 
 ---
 
+### 5. 🐙 Dynamic GitHub Private Repo Work Summaries
+- **Local Token Storage**: Open **Settings → GitHub Private Repo Access** and paste a GitHub Personal Access Token (classic `repo` scope or fine-grained `Contents: Read-only`). The token is stored **locally in `chrome.storage.local` only** and never synced to Supabase.
+- **Project & Contributor Mapping**: In **Manage → Projects**, link each project to its private repository (`owner/repo` or GitHub URL) and optional branch (defaults to repository default branch). In **Manage → Employees**, set each contributor's **GitHub Username**.
+  - Optional Supabase columns (if syncing across devices): `projects.github_repo` (`text`), `projects.github_branch` (`text`), `employees.github_username` (`text`). If not present in Supabase, mappings are automatically saved locally as a fallback.
+- **Dynamic Date Queries & Deduplication**: Ask *"What did Rakesh work on today?"*, *"last 3 days"*, *"only from GitHub"*, or *"only manual updates"*. By default, GitHub commits and manual updates are combined into a single deduplicated summary per project.
+
+---
+
 ## 🛠️ How to Reload & Test in Google Chrome
 
 1. In Google Chrome, go to:
