@@ -1,3 +1,25 @@
+# Environment & secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*secrets*.json
 
-node_modules
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+desktop-widget/dist/
+desktop-widget/out/
+
+# Local widget runtime storage & logs
+teampulse-storage.json
+*.log
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini

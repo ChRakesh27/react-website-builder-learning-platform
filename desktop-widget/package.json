@@ -1,0 +1,14 @@
+{
+  "name": "teampulse-desktop-widget",
+  "version": "1.0.0",
+  "description": "TeamPulse AI always-on-top floating desktop widget and pop-out panel (wraps chrome-extension)",
+  "main": "main.js",
+  "scripts": {
+    "start": "node start.js",
+    "dev": "node start.js --dev"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

@@ -120,6 +120,7 @@
     summaryEl?.classList.add("hidden");
     loadingEl?.classList.remove("hidden");
 
+    try {
     const gh = window.TeamPulseGitHub;
     const raw = await loadLocalStorage();
     const synced = await tryRefreshSupabase(raw);
@@ -231,37 +232,8 @@
       });
     }
 
-    const unmappedCommits = sourceFilter === "manual" ? [] : allCommits.filter((c) => !c.sha || !matchedShas.has(c.sha));
-    let unmappedHtml = "";
-    if (unmappedCommits.length > 0) {
-      const unmappedDeduped = gh.deduplicateWorkItems(unmappedCommits, []);
-      totalUniqueUpdates += unmappedDeduped.totalDedupedTasks;
-      const authors = Array.from(new Set(unmappedCommits.map((c) => c.authorLogin || c.authorName || "Unknown"))).join(", ");
-      mdLines.push(`## Other GitHub Contributors (${authors})`);
-      for (const p of unmappedDeduped.projects) {
-        if (p.tasks.length === 0) continue;
-        mdLines.push(`**${p.projectName}**`);
-        p.tasks.forEach((t, i) => mdLines.push(`${i + 1}. ${t.title}`));
-      }
-      mdLines.push("");
-      const projHtml = unmappedDeduped.projects
-        .filter((p) => p.tasks.length > 0)
-        .map((p) => {
-          const items = p.tasks.map((t) => `<li>${escapeHtml(t.title)} <span class="ds-tag">github${t.count > 1 ? ` ×${t.count}` : ""}</span></li>`).join("");
-          return `<div class="ds-proj-block"><div class="ds-proj-name">📁 ${escapeHtml(p.projectName)}</div><ul class="ds-list">${items}</ul></div>`;
-        })
-        .join("");
-      unmappedHtml = `
-        <div class="ds-emp-card">
-          <div class="ds-emp-header">
-            <div class="ds-emp-name">🐙 Other GitHub Contributors (${escapeHtml(authors)})</div>
-            <div class="ds-emp-badge">${unmappedDeduped.totalDedupedTasks} updates</div>
-          </div>
-          <div style="font-size:11px; color:#64748b; margin-bottom:6px;">Tip: Set each employee's GitHub Username in Manage → Employees to group these under their card.</div>
-          ${projHtml}
-        </div>
-      `;
-    }
+    const sourceLabel = sourceFilter === "github" ? "Only Git" : sourceFilter === "manual" ? "Only Manual" : "Both (Git + Manual)";
+    const mdLines = [`# Daily Team Summary (${todayRange.periodLabel} • ${sourceLabel})`, ""];
 
     // Update metrics
     document.getElementById("mEmployees").textContent = String(employees.length);
@@ -280,46 +252,56 @@
 
     // Render employee cards + build Markdown
     const listEl = document.getElementById("dsEmployeeList");
-    const sourceLabel = sourceFilter === "github" ? "Only Git" : sourceFilter === "manual" ? "Only Manual" : "Both (Git + Manual)";
-    const mdLines = [`# Daily Team Summary (${todayRange.periodLabel} • ${sourceLabel})`, ""];
 
     if (empSections.length === 0) {
       listEl.innerHTML = `<div class="ds-emp-card">No employees found in workspace. Sync with Supabase or add employees in the Manage tab.</div>`;
     } else {
       listEl.innerHTML = empSections.map((sec) => {
         const name = sec.employee.name;
-        const projHtml = sec.deduped.projects
-          .filter((p) => p.tasks.length > 0)
-          .map((p) => {
-            const items = p.tasks
-              .map((t) => `<li>${escapeHtml(t.title)} <span class="ds-tag">${t.sources.join("+")}${t.count > 1 ? ` ×${t.count}` : ""}</span></li>`)
-              .join("");
-            return `<div class="ds-proj-block"><div class="ds-proj-name">📁 ${escapeHtml(p.projectName)}</div><ul class="ds-list">${items}</ul></div>`;
-          })
-          .join("");
 
-        const tasksHtml = sec.empTasks.length > 0
-          ? `<div class="ds-proj-block"><div class="ds-proj-name">📌 Current Tasks (${sec.empTasks.length})</div><ul class="ds-list">${sec.empTasks.map((t) => {
-              const proj = projects.find((p) => String(p.id) === String(t.project_id));
-              return `<li>${escapeHtml(t.title)} <span class="ds-tag">${escapeHtml(t.status || "to-do")}${proj ? ` • ${escapeHtml(proj.name)}` : ""}</span></li>`;
-            }).join("")}</ul></div>`
-          : "";
+        // Group updates/commits AND tasks together by Project (Employee -> Project -> Tasks)
+        const projectMap = new Map();
+        const ensureProj = (projName) => {
+          const key = (projName || "General").trim();
+          if (!projectMap.has(key)) {
+            projectMap.set(key, { projectName: key, updates: [], tasks: [] });
+          }
+          return projectMap.get(key);
+        };
 
-        const hasAny = Boolean(projHtml || tasksHtml);
+        for (const p of sec.deduped.projects) {
+          if (p.tasks.length === 0) continue;
+          ensureProj(p.projectName).updates.push(...p.tasks);
+        }
 
-        // Markdown
+        for (const t of sec.empTasks) {
+          const proj = projects.find((p) => String(p.id) === String(t.project_id));
+          ensureProj(proj ? proj.name : "General").tasks.push(t);
+        }
+
+        const groupedProjects = Array.from(projectMap.values());
+        const hasAny = groupedProjects.length > 0;
+
+        const projHtml = groupedProjects.map((grp) => {
+          const updateItems = grp.updates
+            .map((t) => `<li>${escapeHtml(t.title)} <span class="ds-tag">${t.sources.join("+")}${t.count > 1 ? ` ×${t.count}` : ""}</span></li>`)
+            .join("");
+          const taskItems = grp.tasks
+            .map((t) => `<li>${escapeHtml(t.title)} <span class="ds-tag">${escapeHtml(t.status || "to-do")}</span></li>`)
+            .join("");
+          return `<div class="ds-proj-block"><div class="ds-proj-name">📁 ${escapeHtml(grp.projectName)}</div><ul class="ds-list">${updateItems}${taskItems}</ul></div>`;
+        }).join("");
+
+        // Markdown (Employee -> Project -> Tasks)
         mdLines.push(`## ${name}`);
         if (!hasAny) {
           mdLines.push(`- No updates, commits, or active tasks for today.`);
         } else {
-          for (const p of sec.deduped.projects) {
-            if (p.tasks.length === 0) continue;
-            mdLines.push(`**${p.projectName}**`);
-            p.tasks.forEach((t, i) => mdLines.push(`${i + 1}. ${t.title}`));
-          }
-          if (sec.empTasks.length > 0) {
-            mdLines.push(`**Current Tasks**`);
-            sec.empTasks.forEach((t, i) => mdLines.push(`${i + 1}. ${t.title} [${t.status || "to-do"}]`));
+          for (const grp of groupedProjects) {
+            mdLines.push(`**${grp.projectName}**`);
+            let idx = 1;
+            grp.updates.forEach((t) => mdLines.push(`${idx++}. ${t.title}`));
+            grp.tasks.forEach((t) => mdLines.push(`${idx++}. ${t.title} [${t.status || "to-do"}]`));
           }
         }
         mdLines.push("");
@@ -330,15 +312,26 @@
               <div class="ds-emp-name">👤 ${escapeHtml(name)}</div>
               <div class="ds-emp-badge">${sec.deduped.totalDedupedTasks} updates • ${sec.empTasks.length} tasks</div>
             </div>
-            ${hasAny ? `${projHtml}${tasksHtml}` : `<div style="font-size:12px; color:#64748b;">No updates, commits, or active tasks found for today.</div>`}
+            ${hasAny ? projHtml : `<div style="font-size:12px; color:#64748b;">No updates, commits, or active tasks found for today.</div>`}
           </div>
         `;
-      }).join("") + unmappedHtml;
+      }).join("");
     }
 
     latestMarkdown = mdLines.join("\n");
     loadingEl?.classList.add("hidden");
     summaryEl?.classList.remove("hidden");
     toolbarEl?.classList.remove("hidden");
+    } catch (err) {
+      console.error("[TeamPulse Daily Summary] Error:", err);
+      const warnEl = document.getElementById("dsWarnings");
+      if (warnEl) {
+        warnEl.innerHTML = `<div>⚠️ Failed to load summary: ${escapeHtml(err?.message || String(err))}</div>`;
+        warnEl.classList.remove("hidden");
+      }
+      loadingEl?.classList.add("hidden");
+      summaryEl?.classList.remove("hidden");
+      toolbarEl?.classList.remove("hidden");
+    }
   }
 })();

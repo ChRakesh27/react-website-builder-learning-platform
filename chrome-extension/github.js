@@ -523,7 +523,8 @@
       if (authorName && targets.has(authorName)) return true;
 
       for (const part of nameParts) {
-        if (login === part) return true;
+        if (login === part || login.startsWith(part) || (part.length >= 4 && login.includes(part))) return true;
+        if (authorEmail && authorEmail.split("@")[0].includes(part)) return true;
         if (authorName && new RegExp(`\\b${escapeRegex(part)}\\b`, "i").test(authorName)) return true;
       }
       return false;

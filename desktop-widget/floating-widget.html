@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TeamPulse Floating Widget</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .widget-wrap {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 4px 0 4px 6px;
+    }
+
+    .widget-wrap.dock-left {
+      justify-content: flex-start;
+      padding: 4px 6px 4px 0;
+    }
+
+    .widget-wrap.dock-free {
+      justify-content: center;
+      padding: 6px;
+    }
+
+    .floating-tab {
+      position: relative;
+      width: 52px;
+      height: 62px;
+      background: #1e1f22;
+      border: 1px solid #3c3e45;
+      border-right: none;
+      border-radius: 18px 0 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.45);
+      transition: background 0.16s ease, box-shadow 0.16s ease, border-radius 0.16s ease, transform 0.12s ease;
+    }
+
+    .dock-left .floating-tab {
+      border: 1px solid #3c3e45;
+      border-left: none;
+      border-radius: 0 18px 18px 0;
+      box-shadow: 4px 4px 16px rgba(0, 0, 0, 0.45);
+    }
+
+    .dock-free .floating-tab {
+      width: 54px;
+      height: 54px;
+      border: 1px solid #444750;
+      border-radius: 50%;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Adjustable Sizes */
+    .size-sm .floating-tab { width: 42px; height: 50px; }
+    .size-sm.dock-free .floating-tab { width: 44px; height: 44px; }
+    .size-sm .icon-bubble svg { width: 24px; height: 24px; }
+
+    .size-lg .floating-tab { width: 62px; height: 72px; }
+    .size-lg.dock-free .floating-tab { width: 64px; height: 64px; }
+    .size-lg .icon-bubble svg { width: 34px; height: 34px; }
+
+    .floating-tab:hover {
+      background: #27292e;
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.6);
+    }
+
+    .floating-tab:active {
+      transform: scale(0.95);
+    }
+
+    .icon-bubble {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      transition: transform 0.16s ease;
+    }
+
+    .floating-tab:hover .icon-bubble {
+      transform: scale(1.07);
+    }
+
+    .badge-dot {
+      position: absolute;
+      top: 9px;
+      left: 9px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f59e0b;
+      border: 2px solid #1e1f22;
+      display: none;
+      pointer-events: none;
+      animation: pulse 1.6s infinite;
+    }
+
+    .dock-left .badge-dot {
+      left: auto;
+      right: 9px;
+    }
+
+    .dock-free .badge-dot {
+      top: 4px;
+      right: 4px;
+      left: auto;
+    }
+
+    .floating-tab.has-badge .badge-dot {
+      display: block;
+    }
+
+    @keyframes pulse {
+      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
+      70% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); }
+      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+  </style>
+</head>
+<body>
+  <div id="widgetWrap" class="widget-wrap">
+    <div id="floatingTab" class="floating-tab">
+      <span class="badge-dot"></span>
+      <div class="icon-bubble">
+        <svg width="30" height="30" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M18 3C9.716 3 3 9.492 3 17.5C3 21.8 4.94 25.66 8.02 28.31C7.68 30.35 6.82 32.18 6.18 33.15C5.93 33.53 6.26 34.02 6.71 33.92C9.24 33.36 12.19 32.16 14.07 31.18C15.33 31.48 16.65 31.65 18 31.65C26.284 31.65 33 25.158 33 17.15C33 9.142 26.284 3 18 3Z" fill="#009688"/>
+          <circle cx="12.5" cy="18.2" r="2.1" transform="rotate(-12 12.5 18.2)" fill="#FFFFFF"/>
+          <circle cx="18" cy="17.1" r="2.1" transform="rotate(-12 18 17.1)" fill="#FFFFFF"/>
+          <circle cx="23.5" cy="16" r="2.1" transform="rotate(-12 23.5 16)" fill="#FFFFFF"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tab = document.getElementById("floatingTab");
+    const wrap = document.getElementById("widgetWrap");
+
+    let isPointerDown = false;
+    let hasDragged = false;
+    let startClientX = 0;
+    let startClientY = 0;
+
+    tab.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      isPointerDown = true;
+      hasDragged = false;
+      startClientX = e.clientX;
+      startClientY = e.clientY;
+      tab.setPointerCapture(e.pointerId);
+      window.teampulseDesktop.dragWidgetStart();
+    });
+
+    tab.addEventListener("pointermove", (e) => {
+      if (!isPointerDown) return;
+      const dx = Math.abs(e.clientX - startClientX);
+      const dy = Math.abs(e.clientY - startClientY);
+      if (dx > 6 || dy > 6) {
+        hasDragged = true;
+      }
+      if (hasDragged) {
+        window.teampulseDesktop.dragWidgetMove();
+      }
+    });
+
+    tab.addEventListener("pointerup", (e) => {
+      if (!isPointerDown) return;
+      isPointerDown = false;
+      try { tab.releasePointerCapture(e.pointerId); } catch (_) {}
+      if (hasDragged) {
+        window.teampulseDesktop.dragWidgetEnd();
+      } else if (e.button === 0) {
+        window.teampulseDesktop.togglePanel();
+      }
+    });
+
+    tab.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      window.teampulseDesktop.showWidgetContextMenu();
+    });
+
+    window.teampulseDesktop.onBadgeUpdate(({ hasBadge }) => {
+      tab.classList.toggle("has-badge", Boolean(hasBadge));
+    });
+
+    window.teampulseDesktop.onDockSideChange((side) => {
+      wrap.classList.remove("dock-left", "dock-free");
+      if (side === "left") wrap.classList.add("dock-left");
+      else if (side === "free") wrap.classList.add("dock-free");
+    });
+
+    window.teampulseDesktop.onWidgetSizeChange((size) => {
+      wrap.classList.remove("size-sm", "size-md", "size-lg");
+      if (size === "sm") wrap.classList.add("size-sm");
+      else if (size === "lg") wrap.classList.add("size-lg");
+      else wrap.classList.add("size-md");
+    });
+  </script>
+</body>
+</html>
