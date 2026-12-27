@@ -353,7 +353,10 @@
               <div class="toggle-label">Enable Scheduled Popup</div>
               <div class="toggle-desc">Opens automatically on selected days &amp; time</div>
             </div>
-            <input type="checkbox" id="toggleDailySummary" class="toggle-switch">
+            <div id="toggleDailySummary" class="onoff-switch-group" role="group" aria-label="Daily Summary Schedule ON/OFF">
+              <button type="button" id="btnDailySummaryOn" class="btn-onoff-opt">ON</button>
+              <button type="button" id="btnDailySummaryOff" class="btn-onoff-opt active-off">OFF</button>
+            </div>
           </div>
 
           <div class="form-group" style="margin-top: 8px;">

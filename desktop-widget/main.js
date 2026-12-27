@@ -3,17 +3,21 @@ const {
   BrowserWindow,
   ipcMain,
   screen,
+  shell,
   Tray,
   Menu,
   Notification,
   globalShortcut,
   nativeImage
 } = require("electron");
+const { spawn } = require("child_process");
 const fs = require("fs");
+const http = require("http");
 const path = require("path");
 const { pathToFileURL } = require("url");
 
 const EXTENSION_DIR = path.resolve(__dirname, "..", "chrome-extension");
+const REPO_ROOT = path.resolve(__dirname, "..");
 const STORAGE_FILE = path.join(app.getPath("userData"), "teampulse-storage.json");
 
 const DEFAULT_INTERVAL_MINUTES = 60;
@@ -40,6 +44,48 @@ let snoozeTimer = null;
 let dailyCheckTimer = null;
 let dailySnoozeTimer = null;
 let nextHourlyFireAt = null;
+let kbServerProcess = null;
+
+function checkKbServerHealth() {
+  return new Promise((resolve) => {
+    const req = http.get("http://127.0.0.1:5000/health", { timeout: 1200 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+async function ensureKbServerRunning() {
+  const isUp = await checkKbServerHealth();
+  if (isUp || kbServerProcess) return;
+
+  const pythonExe = process.platform === "win32" ? "python" : "python3";
+  try {
+    kbServerProcess = spawn(
+      pythonExe,
+      ["-m", "uvicorn", "server.main:app", "--host", "127.0.0.1", "--port", "5000"],
+      {
+        cwd: REPO_ROOT,
+        windowsHide: true,
+        stdio: "ignore"
+      }
+    );
+    kbServerProcess.on("exit", () => {
+      kbServerProcess = null;
+    });
+    kbServerProcess.on("error", (err) => {
+      console.error("[TeamPulse Desktop] Failed to start KB server:", err);
+      kbServerProcess = null;
+    });
+  } catch (err) {
+    console.error("[TeamPulse Desktop] Error spawning KB server:", err);
+  }
+}
 
 // --- Persistent JSON Storage (replaces chrome.storage.local) ---
 function readStore() {
@@ -242,6 +288,13 @@ function createPanelWindow() {
 
   panelWindow.setAlwaysOnTop(true, "screen-saver");
   panelWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  panelWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+      return { action: "deny" };
+    }
+    return { action: "allow" };
+  });
   panelWindow.loadFile(path.join(__dirname, "panel-shell.html"));
 
   panelWindow.on("close", (e) => {
@@ -644,6 +697,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    ensureKbServerRunning();
     registerIpc();
     createFloatingWidget();
     createPanelWindow();
@@ -658,6 +712,12 @@ if (!gotLock) {
 
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
+    if (kbServerProcess && !kbServerProcess.killed) {
+      try {
+        kbServerProcess.kill();
+      } catch (_) {}
+      kbServerProcess = null;
+    }
   });
 
   app.on("window-all-closed", (e) => {

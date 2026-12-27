@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, HTTPException, Header, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -25,9 +25,25 @@ def get_owner_id_from_token(token: str) -> str | None:
 try:
     from .agent import agent
     from .database import create_employee, get_employee, get_employees, ctx_owner_id, ctx_access_token, supabase
+    from .knowledge_base import (
+        extract_text_from_bytes,
+        scrape_url,
+        ingest_knowledge_content,
+        search_knowledge_base,
+        list_knowledge_documents,
+        delete_knowledge_document,
+    )
 except ImportError:
     from agent import agent
     from database import create_employee, get_employee, get_employees, ctx_owner_id, ctx_access_token, supabase
+    from knowledge_base import (
+        extract_text_from_bytes,
+        scrape_url,
+        ingest_knowledge_content,
+        search_knowledge_base,
+        list_knowledge_documents,
+        delete_knowledge_document,
+    )
 
 app = FastAPI()
 
@@ -257,6 +273,163 @@ async def chat_endpoint(request: ChatRequest):
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+
+# --- Knowledge Base & Vector Search Endpoints ---
+class KbTextRequest(BaseModel):
+    title: str
+    content: str
+    source_type: str = "text"
+    source_name: str | None = None
+    owner_id: str | None = None
+    access_token: str | None = None
+    save_to_db: bool = True
+
+
+class KbUrlRequest(BaseModel):
+    url: str
+    title: str | None = None
+    owner_id: str | None = None
+    access_token: str | None = None
+    save_to_db: bool = True
+
+
+class KbSearchRequest(BaseModel):
+    query: str
+    top_k: int = 6
+    owner_id: str | None = None
+    access_token: str | None = None
+
+
+def _resolve_kb_auth(owner_id: str | None, access_token: str | None, auth_header: str | None = None):
+    token = access_token
+    if not token and auth_header and auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+    resolved_owner = owner_id
+    if token and not resolved_owner:
+        resolved_owner = get_owner_id_from_token(token)
+    return resolved_owner, token
+
+
+@app.post("/api/kb/ingest-file")
+async def kb_ingest_file(
+    file: UploadFile = File(...),
+    title: str | None = Form(None),
+    owner_id: str | None = Form(None),
+    access_token: str | None = Form(None),
+    save_to_db: bool = Form(True),
+    authorization: str | None = Header(None),
+):
+    resolved_owner, token = _resolve_kb_auth(owner_id, access_token, authorization)
+    raw_bytes = await file.read()
+    filename = file.filename or "uploaded_file.txt"
+    try:
+        text, source_type, meta = extract_text_from_bytes(raw_bytes, filename)
+        result = await ingest_knowledge_content(
+            title=(title or filename).strip(),
+            content=text,
+            source_type=source_type,
+            source_name=filename,
+            metadata=meta,
+            owner_id=resolved_owner,
+            access_token=token,
+            save_to_db=save_to_db,
+        )
+        return {"ok": True, **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        print("[kb] ingest-file error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/kb/ingest-text")
+async def kb_ingest_text(request: KbTextRequest, authorization: str | None = Header(None)):
+    resolved_owner, token = _resolve_kb_auth(request.owner_id, request.access_token, authorization)
+    try:
+        result = await ingest_knowledge_content(
+            title=request.title.strip() or "Untitled Note",
+            content=request.content,
+            source_type=request.source_type or "text",
+            source_name=request.source_name or request.title,
+            owner_id=resolved_owner,
+            access_token=token,
+            save_to_db=request.save_to_db,
+        )
+        return {"ok": True, **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        print("[kb] ingest-text error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/kb/ingest-url")
+async def kb_ingest_url(request: KbUrlRequest, authorization: str | None = Header(None)):
+    resolved_owner, token = _resolve_kb_auth(request.owner_id, request.access_token, authorization)
+    url = request.url.strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="URL must start with http:// or https://")
+    try:
+        text, source_type, meta = await scrape_url(url)
+        doc_title = (request.title or meta.get("page_title") or url).strip()
+        result = await ingest_knowledge_content(
+            title=doc_title,
+            content=text,
+            source_type=source_type,
+            source_name=url,
+            metadata=meta,
+            owner_id=resolved_owner,
+            access_token=token,
+            save_to_db=request.save_to_db,
+        )
+        return {"ok": True, **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        print("[kb] ingest-url error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/kb/search")
+async def kb_search(request: KbSearchRequest, authorization: str | None = Header(None)):
+    resolved_owner, token = _resolve_kb_auth(request.owner_id, request.access_token, authorization)
+    try:
+        matches = await search_knowledge_base(
+            request.query,
+            top_k=request.top_k,
+            owner_id=resolved_owner,
+            access_token=token,
+        )
+        return {"ok": True, "matches": matches}
+    except Exception as exc:
+        print("[kb] search error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/kb/documents")
+async def kb_list_documents(
+    owner_id: str | None = None,
+    authorization: str | None = Header(None),
+):
+    resolved_owner, token = _resolve_kb_auth(owner_id, None, authorization)
+    try:
+        docs = list_knowledge_documents(owner_id=resolved_owner, access_token=token)
+        return {"ok": True, "documents": docs}
+    except Exception as exc:
+        print("[kb] list error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.delete("/api/kb/documents/{document_id}")
+async def kb_delete_document(document_id: str, authorization: str | None = Header(None)):
+    _, token = _resolve_kb_auth(None, None, authorization)
+    try:
+        delete_knowledge_document(document_id, access_token=token)
+        return {"ok": True}
+    except Exception as exc:
+        print("[kb] delete error:", repr(exc))
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/{path:path}")

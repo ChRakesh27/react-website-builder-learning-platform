@@ -33,6 +33,7 @@ try:
         get_employee_projects,
         get_project_members,
     )
+    from .knowledge_base import search_knowledge_base
 except ImportError:
     from database import (
         get_projects,
@@ -60,6 +61,7 @@ except ImportError:
         get_employee_projects,
         get_project_members,
     )
+    from knowledge_base import search_knowledge_base
 
 openrouter_api_key = os.environ.get("OPENROUTER_API_KEY")
 if not openrouter_api_key:
@@ -124,3 +126,4 @@ agent.tool_plain(update_task_status)
 agent.tool_plain(search_workspace)
 agent.tool_plain(get_employee_projects)
 agent.tool_plain(get_project_members)
+agent.tool_plain(search_knowledge_base)

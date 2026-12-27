@@ -67,6 +67,10 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
         <span>Manage</span>
       </button>
+      <button class="nav-tab" data-tab="tab-kb">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+        <span>Knowledge</span>
+      </button>
       <button class="nav-tab" data-tab="tab-settings">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
         <span>Settings</span>
@@ -75,6 +79,15 @@
 
     <!-- TAB 1: AI Chat & Reports -->
     <div id="tab-chat" class="tab-pane active">
+      <!-- Drag & Drop Overlay for Direct File Analysis -->
+      <div id="chatDropOverlay" class="chat-drop-overlay hidden">
+        <div class="chat-drop-card">
+          <div class="chat-drop-icon">📂</div>
+          <div class="chat-drop-title">Drop file to analyze with AI</div>
+          <div class="chat-drop-sub">Supports PDF, Word (.docx), Excel (.xlsx/.csv), Text, Markdown, JSON &amp; HTML</div>
+        </div>
+      </div>
+
       <!-- Quick Query & Clear Bar -->
       <div class="filter-strip">
         <div class="chips-bar-row">
@@ -116,8 +129,26 @@
 
       <!-- Chat Input Area -->
       <div class="chat-input-area">
+        <div id="chatAttachmentBar" class="chat-attachment-bar hidden">
+          <div class="chat-attachment-pill">
+            <span id="chatAttachmentBadge" class="kb-type-badge">FILE</span>
+            <span id="chatAttachmentName" class="chat-attachment-name"></span>
+            <span id="chatAttachmentStatus" class="chat-attachment-status"></span>
+            <button type="button" id="btnRemoveChatAttachment" class="chat-attachment-remove" title="Remove attachment">&times;</button>
+          </div>
+          <label class="chat-save-kb-toggle">
+            <input type="checkbox" id="chkSaveChatFileToKb" checked>
+            <span>Save to Knowledge Base (Vector DB)</span>
+          </label>
+        </div>
         <form id="chatForm" class="chat-input-wrapper">
-          <textarea id="chatInput" placeholder="Ask..." rows="1"></textarea>
+          <input type="file" id="chatFileInput" class="hidden" accept=".pdf,.docx,.xlsx,.xlsm,.csv,.tsv,.txt,.md,.json,.log,.html,.htm" />
+          <button type="button" id="btnAttachChatFile" class="btn-attach" title="Upload or Drop File (PDF, DOCX, Excel, Text, CSV)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+            </svg>
+          </button>
+          <textarea id="chatInput" placeholder="Ask anything or drop a file (PDF, Excel, Text)..." rows="1"></textarea>
           <button type="button" id="btnVoiceChat" class="btn-mic" title="Voice Input (Speech-to-Text)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
@@ -274,6 +305,82 @@
       </div>
     </div>
 
+    <!-- TAB: Knowledge Base (Vector DB) -->
+    <div id="tab-kb" class="tab-pane">
+      <div class="pane-scroll kb-pane-scroll">
+        <div class="card kb-hero-card">
+          <div class="kb-hero-header">
+            <div>
+              <h3 class="kb-title">📚 AI Knowledge Base (Vector DB)</h3>
+              <p class="card-subtext" style="margin-bottom:0;">Upload Excel, PDF, Text, CSV, or scrape websites. AI embeds and stores them in Supabase Vector DB.</p>
+            </div>
+            <span id="kbStatusBadge" class="kb-status-pill">Ready</span>
+          </div>
+
+          <div id="kbDropZone" class="kb-dropzone" tabindex="0">
+            <input type="file" id="kbFileInput" class="hidden" multiple accept=".pdf,.docx,.xlsx,.xlsm,.csv,.tsv,.txt,.md,.json,.log,.html,.htm" />
+            <div class="kb-dropzone-icon">⬆️</div>
+            <div class="kb-dropzone-title">Drag &amp; drop files here or click to browse</div>
+            <div class="kb-dropzone-sub">PDF, Word (.docx), Excel (.xlsx), CSV, TXT, Markdown, JSON, HTML</div>
+          </div>
+        </div>
+
+        <div class="kb-grid-two">
+          <!-- Web Scraping Card -->
+          <div class="card kb-input-card">
+            <div class="card-header-clean">
+              <span class="sparkle-icon">🌐</span>
+              <h4>Web &amp; Google Docs Link</h4>
+            </div>
+            <div class="form-group">
+              <label for="kbUrlInput">Website or Google Doc/Sheet URL</label>
+              <input type="url" id="kbUrlInput" class="form-input" placeholder="https://docs.google.com/document/d/... or https://...">
+            </div>
+            <div class="form-group">
+              <label for="kbUrlTitleInput">Title (Optional)</label>
+              <input type="text" id="kbUrlTitleInput" class="form-input" placeholder="e.g. Product Pricing Docs">
+            </div>
+            <button type="button" id="btnScrapeUrl" class="btn-primary btn-sm" style="width:100%;">
+              <span>🌐 Scrape &amp; Save Vector</span>
+            </button>
+          </div>
+
+          <!-- Normal Text Card -->
+          <div class="card kb-input-card">
+            <div class="card-header-clean">
+              <span class="sparkle-icon">📝</span>
+              <h4>Normal Text / Notes</h4>
+            </div>
+            <div class="form-group">
+              <label for="kbTextTitleInput">Title</label>
+              <input type="text" id="kbTextTitleInput" class="form-input" placeholder="e.g. Company Leave Policy">
+            </div>
+            <div class="form-group">
+              <label for="kbTextContentInput">Content</label>
+              <textarea id="kbTextContentInput" class="form-textarea" rows="3" placeholder="Paste policy, SOP, meeting notes, or any text..."></textarea>
+            </div>
+            <button type="button" id="btnSaveKbText" class="btn-secondary btn-sm" style="width:100%;">
+              <span>💾 Save Text to Vector DB</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Stored Knowledge Documents -->
+        <div class="card kb-list-card">
+          <div class="kb-list-header">
+            <h4>Saved Knowledge (<span id="kbDocsCount">0</span>)</h4>
+            <div class="kb-list-actions">
+              <input type="text" id="kbSearchInput" class="form-input kb-search-input" placeholder="Filter docs...">
+              <button type="button" id="btnRefreshKb" class="btn-secondary btn-sm" title="Refresh Knowledge Base">↻</button>
+            </div>
+          </div>
+          <div id="kbDocsList" class="kb-docs-list">
+            <div class="empty-state">No knowledge documents yet. Upload a file, paste text, or scrape a URL above!</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- TAB 5: Settings -->
     <div id="tab-settings" class="tab-pane">
       <div class="pane-scroll">
@@ -334,6 +441,11 @@
             <input type="password" id="settingApiKey" class="form-input" placeholder="Paste your API key here">
           </div>
 
+          <div class="form-group">
+            <label for="settingBackendUrl">Knowledge Base Server URL</label>
+            <input type="url" id="settingBackendUrl" class="form-input" placeholder="http://localhost:5000" value="http://localhost:5000">
+          </div>
+
           <button id="btnSaveAiSettings" class="btn-secondary btn-sm">Save AI Settings</button>
         </div>
 
@@ -361,7 +473,10 @@
               <div class="toggle-label">Enable Scheduled Popup</div>
               <div class="toggle-desc">Opens automatically on selected days &amp; time</div>
             </div>
-            <input type="checkbox" id="toggleDailySummary" class="toggle-switch">
+            <div id="toggleDailySummary" class="onoff-switch-group" role="group" aria-label="Daily Summary Schedule ON/OFF">
+              <button type="button" id="btnDailySummaryOn" class="btn-onoff-opt">ON</button>
+              <button type="button" id="btnDailySummaryOff" class="btn-onoff-opt active-off">OFF</button>
+            </div>
           </div>
 
           <div class="form-group" style="margin-top: 8px;">

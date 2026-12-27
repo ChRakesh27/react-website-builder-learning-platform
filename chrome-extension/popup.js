@@ -24,6 +24,9 @@ let appState = {
   aiProvider: "openrouter",
   apiKey: OPENROUTER_DEFAULT_KEY,
   aiModel: OPENROUTER_DEFAULT_MODEL,
+  backendUrl: "http://localhost:5000",
+  kbDocs: [],
+  pendingChatAttachment: null,
   githubToken: "",
   githubUsernameSelf: "",
   githubProjectOverrides: {},
@@ -41,9 +44,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   initAlarmStatus();
   initFilterControls();
   initChatForm();
+  initChatDragAndDrop();
   initLogForm();
   initHistoryView();
   initManageView();
+  initKnowledgeBase();
   initSettings();
 
   // Render restored chat memory
@@ -102,6 +107,7 @@ async function loadState() {
       "aiProvider",
       "apiKey",
       "aiModel",
+      "backendUrl",
       "githubToken",
       "githubUsernameSelf",
       "githubProjectOverrides",
@@ -127,6 +133,7 @@ async function loadState() {
       appState.aiProvider = data.aiProvider || "openrouter";
       appState.apiKey = data.apiKey || OPENROUTER_DEFAULT_KEY;
       appState.aiModel = data.aiModel || OPENROUTER_DEFAULT_MODEL;
+      appState.backendUrl = (data.backendUrl || "http://localhost:5000").replace(/\/+$/, "");
 
       updateProjectDropdowns();
       updateEmployeeDatalists();
@@ -453,22 +460,31 @@ function initChatForm() {
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const query = input.value.trim();
+    const attachedFile = appState.pendingChatAttachment;
+    let query = input.value.trim();
+    if (!query && attachedFile) {
+      query = `Analyze and summarize "${attachedFile.filename}".`;
+    }
     if (!query) return;
 
     input.value = "";
     input.style.height = "auto"; // Reset height
+    clearChatAttachment();
+
+    const displayQuery = attachedFile
+      ? `📎 [${attachedFile.filename}] ${query}`
+      : query;
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     // Save to conversation memory
     appState.chatHistory.push({
       role: "user",
-      content: query,
+      content: displayQuery,
       time: nowTime
     });
     saveChatHistory();
-    appendUserBubble(query, nowTime, true);
+    appendUserBubble(displayQuery, nowTime, true);
 
     const container = document.getElementById("chatMessages");
     container.scrollTop = container.scrollHeight;
@@ -476,7 +492,7 @@ function initChatForm() {
     const thinkingId = appendThinkingBubble();
 
     try {
-      const response = await processUserQuery(query);
+      const response = await processUserQuery(query, attachedFile);
       removeThinkingBubble(thinkingId);
 
       if (response.isReport) {
@@ -755,12 +771,74 @@ INSTRUCTIONS FOR THIS QUERY:
 - If there are warnings (e.g. missing token or inaccessible repository), mention them clearly.`;
 }
 
-async function processUserQuery(userQuery) {
-  const githubWork = await fetchGitHubWorkForQuery(userQuery);
+async function ingestChatUrlToKnowledgeBase(url) {
+  const res = await fetch(`${getKbApiBase()}/api/kb/ingest-url`, {
+    method: "POST",
+    headers: getKbAuthHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      url,
+      owner_id: appState.session?.user?.id || null,
+      access_token: appState.session?.access_token || null,
+      save_to_db: true
+    })
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.detail || `HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  loadKnowledgeDocuments();
+  return {
+    filename: data.document?.title || url,
+    sourceType: data.document?.source_type || "web",
+    summary: data.summary || "",
+    extractedText: data.extracted_text || "",
+    savedToDb: Boolean(data.saved_to_db),
+    chunkCount: data.chunk_count || 0
+  };
+}
+
+function shouldAutoIngestChatUrl(userQuery, url) {
+  if (/^https?:\/\/(docs|drive)\.google\.com\//i.test(url)) return true;
+  const stripped = userQuery.replace(url, "").trim();
+  if (!stripped) return true;
+  return /\b(save|store|train|learn|ingest|add|read|summarize|analyse|analyze|knowledge|kb|link|doc|document|page)\b/i.test(stripped);
+}
+
+async function processUserQuery(userQuery, attachedFile = null) {
+  let effectiveQuery = userQuery;
+  let effectiveAttachment = attachedFile;
+
+  if (!effectiveAttachment) {
+    const urlMatch = userQuery.match(/https?:\/\/[^\s<>"{}|\\^`\[\]]+/i);
+    if (urlMatch && shouldAutoIngestChatUrl(userQuery, urlMatch[0])) {
+      const targetUrl = urlMatch[0].replace(/[.,;!?)]+$/, "");
+      try {
+        effectiveAttachment = await ingestChatUrlToKnowledgeBase(targetUrl);
+        showToast(`🌐 "${effectiveAttachment.filename}" saved to Knowledge Base!`);
+        const remaining = userQuery.replace(urlMatch[0], "").trim();
+        if (!remaining) {
+          effectiveQuery = `I have added "${effectiveAttachment.filename}" to the Knowledge Base. Confirm it is stored and provide a concise summary of its key points.`;
+        }
+      } catch (err) {
+        const errMsg = `⚠️ Could not read or store the link (${targetUrl}): ${err.message}`;
+        return {
+          isReport: false,
+          text: formatMarkdownToHtml(errMsg),
+          rawContent: errMsg
+        };
+      }
+    }
+  }
+
+  const [githubWork, kbMatches] = await Promise.all([
+    fetchGitHubWorkForQuery(effectiveQuery),
+    fetchKnowledgeBaseContext(effectiveQuery)
+  ]);
   let llmError = null;
   if (appState.aiProvider !== "local" && appState.apiKey) {
     try {
-      const llmResult = await queryLLMAgent(userQuery, githubWork);
+      const llmResult = await queryLLMAgent(effectiveQuery, githubWork, kbMatches, effectiveAttachment);
       if (llmResult) return llmResult;
     } catch (err) {
       llmError = err.message || "LLM request failed";
@@ -768,7 +846,7 @@ async function processUserQuery(userQuery) {
     }
   }
 
-  return await answerWithSmartEngine(userQuery, llmError, githubWork);
+  return await answerWithSmartEngine(effectiveQuery, llmError, githubWork, kbMatches, effectiveAttachment);
 }
 
 function buildWorkspaceContext() {
@@ -819,11 +897,14 @@ ${subtaskList || 'None found.'}
 ${updatesList}`;
 }
 
-// Query LLM (Passes Full Conversation History + CRUD Action Protocol)
-async function queryLLMAgent(userQuery, githubWork = null) {
-  const context = buildWorkspaceContext() + buildGitHubContextForLLM(githubWork);
+// Query LLM (Passes Full Conversation History + CRUD Action Protocol + Knowledge Base)
+async function queryLLMAgent(userQuery, githubWork = null, kbMatches = [], attachedFile = null) {
+  const context =
+    buildWorkspaceContext() +
+    buildGitHubContextForLLM(githubWork) +
+    buildKnowledgeBaseContextForLLM(kbMatches, attachedFile);
   const systemPrompt = `You are TeamPulse AI, an intelligent project manager and team assistant.
-You have complete knowledge of the user's workspace, including team members/employees, projects, tasks, subtasks, and hourly team updates.
+You have complete knowledge of the user's workspace, including team members/employees, projects, tasks, subtasks, hourly team updates, GitHub activity, AND the Knowledge Base (uploaded PDFs, Excel sheets, text notes, and scraped web pages).
 You have conversation memory: you MUST read and understand the previous messages in the conversation to resolve pronouns, references, and follow-up questions.
 
 CRUD CAPABILITIES:
@@ -1698,7 +1779,109 @@ async function handleSmartCrudIntent(query) {
   };
 }
 
-async function answerWithSmartEngine(query, llmError = null, githubWork = null) {
+function isExplicitWorkspaceQuery(query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return false;
+  if (/\b(weekly|daily|monthly|hourly)\s+(report|summary|update|progress)\b/i.test(q)) return true;
+  if (/\b(generate|show|give|create)\s+(me\s+)?(a\s+|the\s+)?(weekly|daily|team|project)?\s*report\b/i.test(q)) return true;
+  if (/\b(today'?s\s+progress|show\s+blockers|hourly\s+updates?|team\s+updates?|log\s+update)\b/i.test(q)) return true;
+  if (/^\s*(list|show|how\s+many)\s+(all\s+)?(employees?|members?|projects?|tasks?|subtasks?|blockers?)\b/i.test(q)) return true;
+  return false;
+}
+
+function answerFromKbMatches(query, kbMatches) {
+  const stopWords = new Set([
+    "what", "whats", "who", "where", "when", "which", "how", "why",
+    "is", "are", "was", "were", "the", "a", "an", "for", "of", "in",
+    "on", "to", "from", "with", "and", "or", "me", "my", "tell", "give",
+    "find", "show", "get", "please", "can", "you", "about", "this", "that"
+  ]);
+  const rawTokens = (query || "").toLowerCase().match(/[a-z0-9_.-]+/g) || [];
+  const tokens = [...new Set(rawTokens.filter((t) => t.length >= 2 && !stopWords.has(t)))];
+
+  const candidates = [];
+  for (const m of kbMatches) {
+    const docTitle = m.document_title || m.source_name || "Knowledge Doc";
+    const sim = typeof m.similarity === "number" ? m.similarity : 0.4;
+    const lines = String(m.content || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^Headers:\s*/i.test(line)) continue;
+      const lower = line.toLowerCase();
+      let hits = 0;
+      for (const tok of tokens) {
+        if (lower.includes(tok)) hits += 1;
+      }
+      if (hits > 0) {
+        candidates.push({
+          line,
+          docTitle,
+          sourceType: m.source_type || "text",
+          hits,
+          score: hits * 10 + sim
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  if (candidates.length > 0) {
+    const top = candidates[0];
+    // Check if structured "Key: Value | Key: Value" row
+    if (top.line.includes(" | ") && top.line.includes(": ")) {
+      const pairs = top.line.split(" | ").map((seg) => {
+        const idx = seg.indexOf(":");
+        if (idx === -1) return null;
+        return { key: seg.slice(0, idx).trim(), val: seg.slice(idx + 1).trim() };
+      }).filter(Boolean);
+
+      // Find if user asked for a specific column/key
+      const matchedFields = pairs.filter((p) => {
+        const keyTokens = p.key.toLowerCase().split(/\s+/).filter((k) => k.length >= 3);
+        return keyTokens.some((kt) => tokens.includes(kt));
+      });
+
+      const linesOut = [];
+      if (matchedFields.length > 0) {
+        linesOut.push(...matchedFields.map((f) => `**${f.key}:** ${f.val}`));
+        linesOut.push("");
+      }
+      const details = pairs.map((p) => `- **${p.key}:** ${p.val}`).join("\n");
+      linesOut.push(`**Full Record** *(from ${top.docTitle})*:\n${details}`);
+
+      if (candidates.length > 1 && candidates[1].hits === top.hits) {
+        linesOut.push(`\n**Also matching:**\n- ${candidates[1].line}`);
+      }
+
+      const md = `### 📚 Knowledge Base Answer\n\n${linesOut.join("\n")}`;
+      return { isReport: false, text: formatMarkdownToHtml(md), rawContent: md };
+    }
+
+    const topLines = candidates.slice(0, 4).map((c, i) =>
+      `${i + 1}. **${c.docTitle}**: ${c.line}`
+    ).join("\n\n");
+    const md = `### 📚 From Knowledge Base\n\n${topLines}`;
+    return { isReport: false, text: formatMarkdownToHtml(md), rawContent: md };
+  }
+
+  const fallbackLines = kbMatches.slice(0, 3).map((m, i) =>
+    `${i + 1}. **${m.document_title || "Knowledge Doc"}** (${m.source_type || "text"}):\n   ${(m.content || "").slice(0, 500)}`
+  ).join("\n\n");
+  const md = `### 📚 From Knowledge Base\n\n${fallbackLines}`;
+  return { isReport: false, text: formatMarkdownToHtml(md), rawContent: md };
+}
+
+async function answerWithSmartEngine(query, llmError = null, githubWork = null, kbMatches = [], attachedFile = null) {
+  if (attachedFile && attachedFile.extractedText) {
+    const preview = attachedFile.extractedText.slice(0, 1200);
+    const md = `### 📄 ${attachedFile.filename}\n\n**Summary:** ${attachedFile.summary || "File processed."}\n\n**Extracted Content Preview:**\n\`\`\`\n${preview}${attachedFile.extractedText.length > 1200 ? "\n..." : ""}\n\`\`\`\n\n*Tip: Enable OpenRouter, OpenAI, or Gemini in Settings to ask deep Q&A over this document.*`;
+    return {
+      isReport: false,
+      text: formatMarkdownToHtml(md),
+      rawContent: md
+    };
+  }
+
   const crudResponse = await handleSmartCrudIntent(query);
   if (crudResponse) return crudResponse;
 
@@ -1709,6 +1892,10 @@ async function answerWithSmartEngine(query, llmError = null, githubWork = null) 
       text: formatMarkdownToHtml(md),
       rawContent: md
     };
+  }
+
+  if (Array.isArray(kbMatches) && kbMatches.length > 0 && !isExplicitWorkspaceQuery(query)) {
+    return answerFromKbMatches(query, kbMatches);
   }
 
   // Check if user is replying to a previous "provide details to create ..." prompt
@@ -3095,14 +3282,48 @@ function initSettings() {
 
   // Daily Summary Schedule (Time & Days)
   const toggleDailySummary = document.getElementById("toggleDailySummary");
+  const btnDailySummaryOn = document.getElementById("btnDailySummaryOn");
+  const btnDailySummaryOff = document.getElementById("btnDailySummaryOff");
   const inputDailyTime = document.getElementById("settingDailySummaryTime");
   const daysContainer = document.getElementById("dailySummaryDays");
   const btnSaveDailySummary = document.getElementById("btnSaveDailySummary");
   const btnTestDailySummary = document.getElementById("btnTestDailySummary");
 
+  function setDailySummaryToggleState(enabled) {
+    const isOn = Boolean(enabled);
+    if (toggleDailySummary) {
+      toggleDailySummary.dataset.enabled = isOn ? "true" : "false";
+    }
+    if (btnDailySummaryOn) {
+      btnDailySummaryOn.classList.toggle("active-on", isOn);
+      btnDailySummaryOn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    }
+    if (btnDailySummaryOff) {
+      btnDailySummaryOff.classList.toggle("active-off", !isOn);
+      btnDailySummaryOff.setAttribute("aria-pressed", !isOn ? "true" : "false");
+    }
+  }
+
+  function saveDailySummarySchedule(enabled) {
+    const time = inputDailyTime?.value || "19:30";
+    const days = daysContainer
+      ? Array.from(daysContainer.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value))
+      : [1, 2, 3, 4, 5];
+
+    chrome.storage.local.get(["dailySummarySchedule"], (data) => {
+      const prev = data.dailySummarySchedule || {};
+      // Clear lastTriggeredDate if time changed so user can test/trigger at new time today
+      const lastTriggeredDate = prev.time === time ? (prev.lastTriggeredDate || "") : "";
+      const schedule = { enabled: Boolean(enabled), time, days, lastTriggeredDate };
+      chrome.runtime.sendMessage({ type: "UPDATE_DAILY_SUMMARY_SCHEDULE", schedule }, () => {
+        showToast(schedule.enabled ? `📅 Daily Summary ON (${time})` : "📅 Daily Summary turned OFF.");
+      });
+    });
+  }
+
   chrome.storage.local.get(["dailySummarySchedule"], (data) => {
     const sched = data.dailySummarySchedule || { enabled: false, time: "19:30", days: [1, 2, 3, 4, 5], lastTriggeredDate: "" };
-    if (toggleDailySummary) toggleDailySummary.checked = Boolean(sched.enabled);
+    setDailySummaryToggleState(sched.enabled);
     if (inputDailyTime && sched.time) inputDailyTime.value = sched.time;
     if (daysContainer && Array.isArray(sched.days)) {
       daysContainer.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
@@ -3111,23 +3332,24 @@ function initSettings() {
     }
   });
 
+  if (btnDailySummaryOn) {
+    btnDailySummaryOn.addEventListener("click", () => {
+      setDailySummaryToggleState(true);
+      saveDailySummarySchedule(true);
+    });
+  }
+
+  if (btnDailySummaryOff) {
+    btnDailySummaryOff.addEventListener("click", () => {
+      setDailySummaryToggleState(false);
+      saveDailySummarySchedule(false);
+    });
+  }
+
   if (btnSaveDailySummary) {
     btnSaveDailySummary.addEventListener("click", () => {
-      const enabled = Boolean(toggleDailySummary?.checked);
-      const time = inputDailyTime?.value || "19:30";
-      const days = daysContainer
-        ? Array.from(daysContainer.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => Number(cb.value))
-        : [1, 2, 3, 4, 5];
-
-      chrome.storage.local.get(["dailySummarySchedule"], (data) => {
-        const prev = data.dailySummarySchedule || {};
-        // Clear lastTriggeredDate if time changed so user can test/trigger at new time today
-        const lastTriggeredDate = prev.time === time ? (prev.lastTriggeredDate || "") : "";
-        const schedule = { enabled, time, days, lastTriggeredDate };
-        chrome.runtime.sendMessage({ type: "UPDATE_DAILY_SUMMARY_SCHEDULE", schedule }, () => {
-          showToast(enabled ? `📅 Daily Summary scheduled at ${time}` : "📅 Daily Summary schedule turned off.");
-        });
-      });
+      const enabled = toggleDailySummary?.dataset.enabled === "true";
+      saveDailySummarySchedule(enabled);
     });
   }
 
@@ -3189,11 +3411,21 @@ function initSettings() {
     });
   }
 
+  const inputBackendUrl = document.getElementById("settingBackendUrl");
+  if (inputBackendUrl) inputBackendUrl.value = appState.backendUrl || "http://localhost:5000";
+
   if (btnSaveAi) {
     btnSaveAi.addEventListener("click", () => {
       appState.aiProvider = selectAiProvider.value;
       appState.apiKey = inputApiKey.value.trim();
-      chrome.storage.local.set({ aiProvider: appState.aiProvider, apiKey: appState.apiKey }, () => {
+      if (inputBackendUrl) {
+        appState.backendUrl = (inputBackendUrl.value.trim() || "http://localhost:5000").replace(/\/+$/, "");
+      }
+      chrome.storage.local.set({
+        aiProvider: appState.aiProvider,
+        apiKey: appState.apiKey,
+        backendUrl: appState.backendUrl
+      }, () => {
         showToast("AI Agent preferences saved!");
       });
     });
@@ -3273,10 +3505,26 @@ function escapeHtml(str) {
 }
 
 function formatInlineMarkdown(escapedLine) {
-  return escapedLine
+  let out = escapedLine
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>');
+
+  // Markdown links [label](https://...)
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
+    const cleanUrl = url.replace(/&amp;/g, "&");
+    return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:underline;word-break:break-all;">${label}</a>`;
+  });
+
+  // Bare http(s):// URLs not already inside an anchor tag
+  out = out.replace(/(^|[\s(>:])(https?:\/\/[^\s<>"')]+)/g, (_m, prefix, rawUrl) => {
+    const trailing = rawUrl.match(/[.,;!?]+$/)?.[0] || "";
+    const urlPart = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+    const cleanHref = urlPart.replace(/&amp;/g, "&");
+    return `${prefix}<a href="${cleanHref}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:underline;word-break:break-all;">${urlPart}</a>${trailing}`;
+  });
+
+  return out;
 }
 
 function formatMarkdownToHtml(md) {
@@ -3415,4 +3663,467 @@ function playChimeSound() {
   } catch (e) {
     console.warn("AudioContext error:", e);
   }
+}
+
+
+// -------------------------------------------------------------
+// 11. KNOWLEDGE BASE (VECTOR DB) & AI CHAT DRAG-AND-DROP
+// -------------------------------------------------------------
+function getKbApiBase() {
+  return (appState.backendUrl || "http://localhost:5000").replace(/\/+$/, "");
+}
+
+function getKbAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (appState.session?.access_token) {
+    headers["Authorization"] = `Bearer ${appState.session.access_token}`;
+  }
+  return headers;
+}
+
+async function fetchKnowledgeBaseContext(userQuery) {
+  if (!userQuery || !userQuery.trim()) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(`${getKbApiBase()}/api/kb/search`, {
+      method: "POST",
+      headers: getKbAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        query: userQuery,
+        top_k: 6,
+        owner_id: appState.session?.user?.id || null,
+        access_token: appState.session?.access_token || null
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.matches) ? data.matches : [];
+  } catch (_) {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildKnowledgeBaseContextForLLM(kbMatches = [], attachedFile = null) {
+  const sections = [];
+
+  if (attachedFile && attachedFile.extractedText) {
+    sections.push(
+      `\n\n--- DIRECTLY UPLOADED FILE IN THIS MESSAGE ---\n` +
+      `Filename: ${attachedFile.filename} (${attachedFile.sourceType || "file"})\n` +
+      `AI Summary: ${attachedFile.summary || "N/A"}\n` +
+      `Saved to Knowledge Base: ${attachedFile.savedToDb ? "Yes" : "No"}\n` +
+      `Extracted Content:\n${attachedFile.extractedText}`
+    );
+  }
+
+  if (Array.isArray(kbMatches) && kbMatches.length > 0) {
+    const chunksText = kbMatches.map((m, idx) => {
+      const sim = typeof m.similarity === "number" ? ` (Relevance: ${Math.round(m.similarity * 100)}%)` : "";
+      return `[KB #${idx + 1}] Source: "${m.document_title || m.source_name || "Document"}" [${m.source_type || "text"}]${sim}\n${m.content}`;
+    }).join("\n\n");
+    sections.push(
+      `\n\n--- KNOWLEDGE BASE VECTOR SEARCH RESULTS ---\n` +
+      `Use these relevant excerpts from the user's saved Knowledge Base (PDFs, Excel, text, scraped websites) alongside the Workspace Context when answering:\n\n${chunksText}`
+    );
+  }
+
+  return sections.join("");
+}
+
+function clearChatAttachment() {
+  appState.pendingChatAttachment = null;
+  const bar = document.getElementById("chatAttachmentBar");
+  if (bar) bar.classList.add("hidden");
+  const fileInput = document.getElementById("chatFileInput");
+  if (fileInput) fileInput.value = "";
+}
+
+async function processChatAttachmentFile(file) {
+  if (!file) return;
+  const bar = document.getElementById("chatAttachmentBar");
+  const badge = document.getElementById("chatAttachmentBadge");
+  const nameEl = document.getElementById("chatAttachmentName");
+  const statusEl = document.getElementById("chatAttachmentStatus");
+  const saveToggle = document.getElementById("chkSaveChatFileToKb");
+
+  const ext = (file.name.split(".").pop() || "file").toLowerCase();
+  const shouldSave = saveToggle ? saveToggle.checked : true;
+
+  if (bar) bar.classList.remove("hidden");
+  if (badge) {
+    badge.textContent = ext.toUpperCase();
+    badge.className = `kb-type-badge ${ext === "xlsx" || ext === "xlsm" ? "excel" : ext}`;
+  }
+  if (nameEl) nameEl.textContent = file.name;
+  if (statusEl) statusEl.textContent = "Analyzing...";
+
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("title", file.name);
+    formData.append("save_to_db", shouldSave ? "true" : "false");
+    if (appState.session?.user?.id) formData.append("owner_id", appState.session.user.id);
+    if (appState.session?.access_token) formData.append("access_token", appState.session.access_token);
+
+    const res = await fetch(`${getKbApiBase()}/api/kb/ingest-file`, {
+      method: "POST",
+      headers: getKbAuthHeaders(),
+      body: formData
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    appState.pendingChatAttachment = {
+      filename: file.name,
+      sourceType: data.document?.source_type || ext,
+      summary: data.summary || "",
+      extractedText: data.extracted_text || "",
+      savedToDb: Boolean(data.saved_to_db)
+    };
+
+    if (statusEl) {
+      statusEl.textContent = data.saved_to_db
+        ? `Saved (${data.chunk_count} chunks)`
+        : "Ready for AI";
+    }
+    if (data.saved_to_db) {
+      loadKnowledgeDocuments();
+    }
+    showToast(`📄 "${file.name}" ready for AI${data.saved_to_db ? " & saved to Knowledge Base" : ""}!`);
+  } catch (err) {
+    // Fallback for plain-text files when Python server is offline
+    if (/\.(txt|md|csv|tsv|json|log|html|htm)$/i.test(file.name)) {
+      const rawText = await file.text();
+      appState.pendingChatAttachment = {
+        filename: file.name,
+        sourceType: ext,
+        summary: rawText.slice(0, 220),
+        extractedText: rawText.slice(0, 12000),
+        savedToDb: false
+      };
+      if (statusEl) statusEl.textContent = "Ready (Local)";
+      showToast(`📄 "${file.name}" loaded locally (KB server offline).`);
+    } else {
+      clearChatAttachment();
+      showToast(`⚠️ Could not process "${file.name}": ${err.message}. Make sure KB server is running.`);
+    }
+  }
+}
+
+function initChatDragAndDrop() {
+  const chatTab = document.getElementById("tab-chat");
+  const overlay = document.getElementById("chatDropOverlay");
+  const btnAttach = document.getElementById("btnAttachChatFile");
+  const fileInput = document.getElementById("chatFileInput");
+  const btnRemove = document.getElementById("btnRemoveChatAttachment");
+
+  if (!chatTab) return;
+
+  let dragDepth = 0;
+
+  chatTab.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    overlay?.classList.remove("hidden");
+  });
+
+  chatTab.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+
+  chatTab.addEventListener("dragleave", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) overlay?.classList.add("hidden");
+  });
+
+  chatTab.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    overlay?.classList.add("hidden");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      await processChatAttachmentFile(file);
+      document.getElementById("chatInput")?.focus();
+    }
+  });
+
+  if (btnAttach && fileInput) {
+    btnAttach.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files?.[0];
+      if (file) await processChatAttachmentFile(file);
+    });
+  }
+
+  if (btnRemove) {
+    btnRemove.addEventListener("click", () => clearChatAttachment());
+  }
+}
+
+function setKbStatus(text, mode = "ready") {
+  const pill = document.getElementById("kbStatusBadge");
+  if (!pill) return;
+  pill.textContent = text;
+  pill.className = "kb-status-pill" + (mode !== "ready" ? ` ${mode}` : "");
+}
+
+function renderKnowledgeDocuments(filterText = "") {
+  const listEl = document.getElementById("kbDocsList");
+  const countEl = document.getElementById("kbDocsCount");
+  if (!listEl) return;
+
+  const q = (filterText || "").trim().toLowerCase();
+  const docs = (appState.kbDocs || []).filter((d) => {
+    if (!q) return true;
+    return (
+      (d.title || "").toLowerCase().includes(q) ||
+      (d.summary || "").toLowerCase().includes(q) ||
+      (d.source_type || "").toLowerCase().includes(q) ||
+      (d.source_name || "").toLowerCase().includes(q)
+    );
+  });
+
+  if (countEl) countEl.textContent = String(appState.kbDocs.length);
+
+  if (docs.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">${q ? "No matching documents." : "No knowledge documents yet. Upload a file, paste text, or scrape a URL above!"}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = docs.map((doc) => {
+    const type = (doc.source_type || "text").toLowerCase();
+    const dateStr = doc.created_at ? new Date(doc.created_at).toLocaleDateString() : "";
+    return `
+      <div class="kb-doc-item" data-doc-id="${escapeHtml(String(doc.id))}">
+        <div class="kb-doc-top">
+          <div class="kb-doc-title-wrap">
+            <span class="kb-type-badge ${escapeHtml(type)}">${escapeHtml(type)}</span>
+            <span class="kb-doc-title" title="${escapeHtml(doc.source_name || doc.title)}">${escapeHtml(doc.title)}</span>
+          </div>
+          <button type="button" class="kb-doc-delete" data-delete-kb="${escapeHtml(String(doc.id))}" title="Delete from Knowledge Base">🗑️</button>
+        </div>
+        ${doc.summary ? `<div class="kb-doc-summary">${escapeHtml(doc.summary)}</div>` : ""}
+        <div class="kb-doc-meta">
+          <span>${doc.chunk_count || 0} vector chunks</span>
+          <span>${escapeHtml(dateStr)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll("[data-delete-kb]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const docId = btn.getAttribute("data-delete-kb");
+      if (!docId) return;
+      try {
+        const res = await fetch(`${getKbApiBase()}/api/kb/documents/${encodeURIComponent(docId)}`, {
+          method: "DELETE",
+          headers: getKbAuthHeaders()
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        appState.kbDocs = appState.kbDocs.filter((d) => String(d.id) !== String(docId));
+        renderKnowledgeDocuments(document.getElementById("kbSearchInput")?.value || "");
+        showToast("🗑️ Removed from Knowledge Base.");
+      } catch (err) {
+        showToast(`⚠️ Delete failed: ${err.message}`);
+      }
+    });
+  });
+}
+
+async function loadKnowledgeDocuments() {
+  try {
+    const ownerParam = appState.session?.user?.id
+      ? `?owner_id=${encodeURIComponent(appState.session.user.id)}`
+      : "";
+    const res = await fetch(`${getKbApiBase()}/api/kb/documents${ownerParam}`, {
+      headers: getKbAuthHeaders()
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    appState.kbDocs = Array.isArray(data.documents) ? data.documents : [];
+    renderKnowledgeDocuments(document.getElementById("kbSearchInput")?.value || "");
+    setKbStatus("Connected", "ready");
+  } catch (_) {
+    setKbStatus("Server Offline", "error");
+  }
+}
+
+async function uploadFilesToKnowledgeBase(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  setKbStatus(`Indexing ${files.length}...`, "busy");
+
+  let successCount = 0;
+  for (const file of files) {
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("title", file.name);
+      formData.append("save_to_db", "true");
+      if (appState.session?.user?.id) formData.append("owner_id", appState.session.user.id);
+      if (appState.session?.access_token) formData.append("access_token", appState.session.access_token);
+
+      const res = await fetch(`${getKbApiBase()}/api/kb/ingest-file`, {
+        method: "POST",
+        headers: getKbAuthHeaders(),
+        body: formData
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      successCount++;
+    } catch (err) {
+      showToast(`⚠️ Failed to index ${file.name}: ${err.message}`);
+    }
+  }
+
+  if (successCount > 0) {
+    showToast(`✅ Indexed ${successCount} file(s) into Vector DB!`);
+    await loadKnowledgeDocuments();
+  } else {
+    setKbStatus("Error", "error");
+  }
+}
+
+function initKnowledgeBase() {
+  const dropZone = document.getElementById("kbDropZone");
+  const fileInput = document.getElementById("kbFileInput");
+  const btnScrape = document.getElementById("btnScrapeUrl");
+  const btnSaveText = document.getElementById("btnSaveKbText");
+  const btnRefresh = document.getElementById("btnRefreshKb");
+  const searchInput = document.getElementById("kbSearchInput");
+
+  if (dropZone && fileInput) {
+    dropZone.addEventListener("click", () => fileInput.click());
+    dropZone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files?.length) uploadFilesToKnowledgeBase(fileInput.files);
+      fileInput.value = "";
+    });
+    dropZone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropZone.classList.add("drag-over");
+    });
+    dropZone.addEventListener("dragleave", () => {
+      dropZone.classList.remove("drag-over");
+    });
+    dropZone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropZone.classList.remove("drag-over");
+      if (e.dataTransfer?.files?.length) {
+        uploadFilesToKnowledgeBase(e.dataTransfer.files);
+      }
+    });
+  }
+
+  if (btnScrape) {
+    btnScrape.addEventListener("click", async () => {
+      const urlInput = document.getElementById("kbUrlInput");
+      const titleInput = document.getElementById("kbUrlTitleInput");
+      const url = urlInput?.value.trim() || "";
+      if (!url) {
+        showToast("⚠️ Please enter a website URL.");
+        return;
+      }
+      setKbStatus("Scraping...", "busy");
+      btnScrape.disabled = true;
+      try {
+        const res = await fetch(`${getKbApiBase()}/api/kb/ingest-url`, {
+          method: "POST",
+          headers: getKbAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            url,
+            title: titleInput?.value.trim() || null,
+            owner_id: appState.session?.user?.id || null,
+            access_token: appState.session?.access_token || null,
+            save_to_db: true
+          })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        if (urlInput) urlInput.value = "";
+        if (titleInput) titleInput.value = "";
+        showToast("🌐 Webpage scraped & saved to Vector DB!");
+        await loadKnowledgeDocuments();
+      } catch (err) {
+        setKbStatus("Error", "error");
+        showToast(`⚠️ Web scrape failed: ${err.message}`);
+      } finally {
+        btnScrape.disabled = false;
+      }
+    });
+  }
+
+  if (btnSaveText) {
+    btnSaveText.addEventListener("click", async () => {
+      const titleInput = document.getElementById("kbTextTitleInput");
+      const contentInput = document.getElementById("kbTextContentInput");
+      const title = titleInput?.value.trim() || "Text Note";
+      const content = contentInput?.value.trim() || "";
+      if (!content) {
+        showToast("⚠️ Please enter some text content.");
+        return;
+      }
+      setKbStatus("Saving...", "busy");
+      btnSaveText.disabled = true;
+      try {
+        const res = await fetch(`${getKbApiBase()}/api/kb/ingest-text`, {
+          method: "POST",
+          headers: getKbAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            title,
+            content,
+            source_type: "text",
+            owner_id: appState.session?.user?.id || null,
+            access_token: appState.session?.access_token || null,
+            save_to_db: true
+          })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        if (titleInput) titleInput.value = "";
+        if (contentInput) contentInput.value = "";
+        showToast("📝 Text saved & vectorized in Knowledge Base!");
+        await loadKnowledgeDocuments();
+      } catch (err) {
+        setKbStatus("Error", "error");
+        showToast(`⚠️ Save failed: ${err.message}`);
+      } finally {
+        btnSaveText.disabled = false;
+      }
+    });
+  }
+
+  if (btnRefresh) {
+    btnRefresh.addEventListener("click", () => loadKnowledgeDocuments());
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => renderKnowledgeDocuments(searchInput.value));
+  }
+
+  loadKnowledgeDocuments();
 }

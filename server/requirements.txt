@@ -5,3 +5,8 @@ pydantic-ai
 supabase
 python-dotenv
 openai
+python-multipart
+openpyxl
+PyPDF2
+beautifulsoup4
+httpx
